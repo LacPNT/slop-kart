@@ -53,6 +53,7 @@ export class Game {
   private emitAcc = 0;
   private cameraPos = new THREE.Vector3(0, 50, 150);
   private cameraLook = new THREE.Vector3(0, 0, 0);
+  private cameraRoll = 0;
   private goTimer = 0;
   private shake = 0;
   private resultsTimer = -1;
@@ -738,6 +739,7 @@ export class Game {
     const fz = Math.cos(k.heading) * cosP;
     const reduced = this.settings.reducedEffects;
     const space = race.track.mode === 'space';
+    const forward = new THREE.Vector3(fx, fy, fz).normalize();
     const speedRatio = immediate
       ? Math.min(1, Math.abs(k.speed) / k.stats.maxSpeed)
       : this.speedFeel.smoothSpeedRatio;
@@ -758,10 +760,22 @@ export class Game {
     const lookZ = k.z + fz * lookAhead;
     const targetFov = speedFov(speedRatio, boostStrength, reduced) + (reduced ? 0 : this.speedFeel.boostIgnition * 2.2);
 
+    // Keep the camera frame aligned with the kart's bank on space tracks.
+    // Projecting world-up onto the plane perpendicular to forward gives a
+    // valid up vector even while the kart is pitched through a corkscrew.
+    const worldUp = new THREE.Vector3(0, 1, 0);
+    const referenceUp = Math.abs(forward.dot(worldUp)) > 0.999
+      ? new THREE.Vector3(0, 0, 1)
+      : worldUp;
+    const right = new THREE.Vector3().crossVectors(forward, referenceUp).normalize();
+    const levelUp = new THREE.Vector3().crossVectors(right, forward).normalize();
+    const desiredRoll = space ? k.roll * (reduced ? 0.3 : 1) * (k.stunTimer > 0 ? 0.5 : 1) : 0;
+
     if (immediate) {
       this.cameraPos.set(desiredX, desiredY, desiredZ);
       this.cameraLook.set(lookX, lookY, lookZ);
       this.camera.fov = targetFov;
+      this.cameraRoll = desiredRoll;
     } else {
       const a = 1 - Math.exp(-7.4 * dt);
       this.cameraPos.x += (desiredX - this.cameraPos.x) * a;
@@ -772,10 +786,13 @@ export class Game {
       this.cameraLook.y += (lookY - this.cameraLook.y) * b;
       this.cameraLook.z += (lookZ - this.cameraLook.z) * b;
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
+      this.cameraRoll += (desiredRoll - this.cameraRoll) * (1 - Math.exp(-7.4 * Math.max(0, dt)));
     }
     this.camera.updateProjectionMatrix();
     this.camera.position.copy(this.cameraPos);
+    this.camera.up.copy(levelUp.applyAxisAngle(forward, this.cameraRoll));
     this.camera.lookAt(this.cameraLook);
+    this.camera.updateMatrixWorld(true);
     this.shake = Math.max(0, this.shake - dt * 2.8);
   }
 

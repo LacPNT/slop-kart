@@ -1008,6 +1008,19 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
     k.sectionId = near.sectionId;
     if (space) {
       k.offroad = Math.abs(near.lateral) > route.halfWidth + 1.5 || Math.abs(near.heightError) > 3.5;
+      // Re-target attitude from the post-movement route frame. The physics
+      // step used the pre-movement sample, which otherwise leaves the kart one
+      // frame behind when entering a new bank or slope.
+      if (k.stunTimer <= 0) {
+        const speedAbs = Math.hypot(k.vx, k.vy, k.vz);
+        const lookDist = 12 + speedAbs * 0.45;
+        const rawAhead = near.index + Math.max(1, Math.round(lookDist / route.spacing));
+        const aheadIdx = route.closed ? rawAhead % route.count : Math.min(route.count - 1, rawAhead);
+        const targetPitch = Math.asin(clamp(route.tangents[aheadIdx].y, -1, 1)) * 0.85;
+        const targetRoll = route.banking[near.index];
+        k.pitch += clamp(targetPitch - k.pitch, -1.4 * step, 1.4 * step);
+        k.roll += clamp(targetRoll - k.roll, -2.2 * step, 2.2 * step);
+      }
     } else {
       k.offroad = Math.abs(near.lateral) > route.halfWidth + 0.4;
     }
