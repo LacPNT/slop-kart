@@ -1,0 +1,465 @@
+import * as THREE from 'three';
+import type { QualityLevel, TrackDefinition, TrackSamples } from '../game/types';
+import { pointAtProgress } from '../track/centerline';
+import { mulberry32 } from '../game/math';
+
+export interface TrackVisuals {
+  group: THREE.Group;
+  itemBoxes: THREE.Mesh[];
+  padMeshes: THREE.Mesh[];
+  dispose: () => void;
+}
+
+function hashString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function ribbonGeometry(
+  samples: TrackSamples,
+  offA: number,
+  offB: number,
+  y: number,
+  colorFor?: (i: number) => THREE.Color,
+): THREE.BufferGeometry {
+  const n = samples.count;
+  const positions = new Float32Array(n * 2 * 3);
+  const normals = new Float32Array(n * 2 * 3);
+  const colors = colorFor ? new Float32Array(n * 2 * 3) : null;
+  for (let i = 0; i < n; i++) {
+    const p = samples.points[i];
+    const nm = samples.normals[i];
+    const ax = p.x + nm.x * offA;
+    const az = p.z + nm.z * offA;
+    const bx = p.x + nm.x * offB;
+    const bz = p.z + nm.z * offB;
+    positions[i * 6 + 0] = ax;
+    positions[i * 6 + 1] = y;
+    positions[i * 6 + 2] = az;
+    positions[i * 6 + 3] = bx;
+    positions[i * 6 + 4] = y;
+    positions[i * 6 + 5] = bz;
+    normals[i * 6 + 1] = 1;
+    normals[i * 6 + 4] = 1;
+    if (colors && colorFor) {
+      const c = colorFor(i);
+      colors[i * 6 + 0] = c.r;
+      colors[i * 6 + 1] = c.g;
+      colors[i * 6 + 2] = c.b;
+      colors[i * 6 + 3] = c.r;
+      colors[i * 6 + 4] = c.g;
+      colors[i * 6 + 5] = c.b;
+    }
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const a0 = i * 2;
+    const b0 = i * 2 + 1;
+    const a1 = j * 2;
+    const b1 = j * 2 + 1;
+    indices.push(a0, a1, b0, b0, a1, b1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  if (colors) geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function makeDashGeometry(samples: TrackSamples, y: number): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const n = samples.count;
+  let v = 0;
+  for (let i = 0; i < n; i += 9) {
+    for (let k = 0; k < 3; k++) {
+      const i0 = (i + k) % n;
+      const i1 = (i + k + 1) % n;
+      for (const idx of [i0, i1]) {
+        const p = samples.points[idx];
+        const nm = samples.normals[idx];
+        positions.push(p.x + nm.x * -0.11, y, p.z + nm.z * -0.11);
+        positions.push(p.x + nm.x * 0.11, y, p.z + nm.z * 0.11);
+      }
+      indices.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+      v += 4;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function makeCheckerTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const cols = 16;
+  const rows = 4;
+  const cw = canvas.width / cols;
+  const ch = canvas.height / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#111118' : '#f5f5f5';
+      ctx.fillRect(c * cw, r * ch, cw, ch);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeBannerTexture(accent: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 768;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#171425';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = accent;
+  ctx.fillRect(0, 0, canvas.width, 10);
+  ctx.fillRect(0, canvas.height - 10, canvas.width, 10);
+  for (let i = 0; i < 10; i++) {
+    ctx.fillStyle = i % 2 === 0 ? accent : '#f5f5f5';
+    ctx.fillRect(i * 26, canvas.height - 30, 26, 30);
+    ctx.fillRect(canvas.width - (i + 1) * 26, 0, 26, 30);
+  }
+  ctx.font = '900 italic 72px "Trebuchet MS", "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#0c0a16';
+  ctx.strokeText('SLOP KART', canvas.width / 2, canvas.height / 2 + 2);
+  ctx.fillStyle = '#fff7e8';
+  ctx.fillText('SLOP KART', canvas.width / 2, canvas.height / 2 + 2);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeItemBoxTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 128, 128);
+  grad.addColorStop(0, '#ff5cd6');
+  grad.addColorStop(0.55, '#9b5cff');
+  grad.addColorStop(1, '#3fc8ff');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(6, 6, 116, 116);
+  ctx.font = '900 86px "Trebuchet MS", "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#2a1450';
+  ctx.strokeText('?', 64, 70);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('?', 64, 70);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makePadTexture(accent: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 160);
+  ctx.lineWidth = 14;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const y0 = 18 + i * 46;
+    ctx.strokeStyle = '#12101c';
+    ctx.beginPath();
+    ctx.moveTo(26, y0);
+    ctx.lineTo(64, y0 + 28);
+    ctx.lineTo(102, y0);
+    ctx.stroke();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(26, y0);
+    ctx.lineTo(64, y0 + 28);
+    ctx.lineTo(102, y0);
+    ctx.stroke();
+    ctx.lineWidth = 14;
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function disposeGroup(group: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) materials.add(m);
+    }
+  });
+  for (const m of materials) {
+    const anyMat = m as THREE.MeshBasicMaterial;
+    if (anyMat.map) anyMat.map.dispose();
+    m.dispose();
+  }
+  for (const g of geometries) g.dispose();
+}
+
+export function buildTrackVisuals(
+  track: TrackDefinition,
+  samples: TrackSamples,
+  quality: QualityLevel,
+): TrackVisuals {
+  const group = new THREE.Group();
+  const theme = track.theme;
+  const rng = mulberry32(hashString(track.id) + 7);
+  const half = samples.halfWidth;
+  const colorA = new THREE.Color(theme.curbA);
+  const colorB = new THREE.Color(theme.curbB);
+
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(460, 48),
+    new THREE.MeshLambertMaterial({ color: theme.ground }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -0.07;
+  ground.receiveShadow = quality !== 'low';
+  group.add(ground);
+
+  const road = new THREE.Mesh(
+    ribbonGeometry(samples, -half, half, 0.02),
+    new THREE.MeshLambertMaterial({ color: theme.road, side: THREE.DoubleSide }),
+  );
+  road.receiveShadow = quality !== 'low';
+  group.add(road);
+
+  const curbMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  for (const side of [1, -1]) {
+    const offA = side * (half + 0.02);
+    const offB = side * (half + 0.9);
+    const geo = ribbonGeometry(samples, offA, offB, 0.035, (i) => (Math.floor(i / 2) % 2 === 0 ? colorA : colorB));
+    group.add(new THREE.Mesh(geo, curbMat));
+  }
+
+  const dashes = new THREE.Mesh(
+    makeDashGeometry(samples, 0.05),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  group.add(dashes);
+
+  // Start line and gate
+  const startTp = pointAtProgress(samples, 0, 0);
+  const startHeading = Math.atan2(startTp.tangent.x, startTp.tangent.z);
+
+  const checkerTex = makeCheckerTexture();
+  const startLine = new THREE.Mesh(
+    new THREE.PlaneGeometry(track.width * 0.94, 2.4),
+    new THREE.MeshBasicMaterial({ map: checkerTex, side: THREE.DoubleSide }),
+  );
+  startLine.geometry.rotateX(-Math.PI / 2);
+  startLine.position.set(startTp.point.x, 0.055, startTp.point.z);
+  startLine.rotation.y = startHeading;
+  group.add(startLine);
+
+  const gate = new THREE.Group();
+  gate.position.set(startTp.point.x, 0, startTp.point.z);
+  gate.rotation.y = startHeading;
+  const pillarMat = new THREE.MeshLambertMaterial({ color: 0x242233 });
+  const pillarGeo = new THREE.BoxGeometry(0.65, 5.4, 0.65);
+  for (const side of [-1, 1]) {
+    const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+    pillar.position.set(side * (half + 1.1), 2.7, 0);
+    pillar.castShadow = quality === 'high';
+    gate.add(pillar);
+  }
+  const accentCss = '#' + new THREE.Color(theme.accent).getHexString();
+  const bannerTex = makeBannerTexture(accentCss);
+  const bannerSide = new THREE.MeshLambertMaterial({ color: 0x171425 });
+  const bannerFace = new THREE.MeshBasicMaterial({ map: bannerTex });
+  const bannerMats: THREE.Material[] = [bannerSide, bannerSide, bannerSide, bannerSide, bannerFace, bannerFace];
+  const banner = new THREE.Mesh(new THREE.BoxGeometry(half * 2 + 3.4, 1.25, 0.55), bannerMats);
+  banner.position.set(0, 5.35, 0);
+  gate.add(banner);
+  group.add(gate);
+
+  // Boost pads
+  const padTex = makePadTexture(accentCss);
+  const padGeo = new THREE.PlaneGeometry(3.4, 3.9);
+  padGeo.rotateX(-Math.PI / 2);
+  const padMat = new THREE.MeshBasicMaterial({
+    map: padTex,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const padMeshes: THREE.Mesh[] = [];
+  for (const pad of track.boostPads) {
+    const tp = pointAtProgress(samples, pad.progress, pad.lateral);
+    const mesh = new THREE.Mesh(padGeo, padMat);
+    mesh.position.set(tp.point.x, 0.065, tp.point.z);
+    mesh.rotation.y = Math.atan2(tp.tangent.x, tp.tangent.z);
+    group.add(mesh);
+    padMeshes.push(mesh);
+  }
+
+  // Item boxes
+  const boxTex = makeItemBoxTexture();
+  const boxMat = new THREE.MeshBasicMaterial({ map: boxTex });
+  const boxGeo = new THREE.BoxGeometry(1.25, 1.25, 1.25);
+  const itemBoxes: THREE.Mesh[] = [];
+  for (const boxDef of track.itemBoxes) {
+    const tp = pointAtProgress(samples, boxDef.progress, boxDef.lateral);
+    const mesh = new THREE.Mesh(boxGeo, boxMat);
+    mesh.position.set(tp.point.x, 1.35, tp.point.z);
+    group.add(mesh);
+    itemBoxes.push(mesh);
+  }
+
+  // Background hills
+  const hillMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(theme.fog).multiplyScalar(0.72) });
+  const hillGeo = new THREE.ConeGeometry(1, 1, 6);
+  const hillCount = quality === 'low' ? 8 : 14;
+  const hills = new THREE.InstancedMesh(hillGeo, hillMat, hillCount);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < hillCount; i++) {
+    const ang = (i / hillCount) * Math.PI * 2 + rng() * 0.25;
+    const rad = 260 + rng() * 90;
+    const h = 20 + rng() * 34;
+    const w = 45 + rng() * 55;
+    dummy.position.set(Math.cos(ang) * rad, h / 2 - 2, Math.sin(ang) * rad);
+    dummy.rotation.set(0, rng() * Math.PI, 0);
+    dummy.scale.set(w, h, w);
+    dummy.updateMatrix();
+    hills.setMatrixAt(i, dummy.matrix);
+  }
+  hills.instanceMatrix.needsUpdate = true;
+  group.add(hills);
+
+  // Scenery props
+  const step = quality === 'high' ? 8 : quality === 'medium' ? 13 : 22;
+  const props: { x: number; z: number; rot: number; scale: number }[] = [];
+  for (let i = 0; i < samples.count; i += step) {
+    for (const side of [-1, 1]) {
+      if (rng() < 0.4) continue;
+      const lateral = side * (half + 8 + rng() * 17);
+      const p = samples.points[i];
+      const nm = samples.normals[i];
+      props.push({
+        x: p.x + nm.x * lateral + (rng() - 0.5) * 4,
+        z: p.z + nm.z * lateral + (rng() - 0.5) * 4,
+        rot: rng() * Math.PI * 2,
+        scale: 0.8 + rng() * 0.65,
+      });
+    }
+  }
+  const propCount = props.length;
+
+  if (theme.scenery === 'trees') {
+    const trunkGeo = new THREE.CylinderGeometry(0.26, 0.38, 2.6, 6);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4a2b });
+    const leafGeo = new THREE.ConeGeometry(1.65, 4.6, 7);
+    const leafMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, propCount);
+    const leaves = new THREE.InstancedMesh(leafGeo, leafMat, propCount);
+    const c1 = new THREE.Color(0x2f9e5b);
+    const c2 = new THREE.Color(0x1f7f4d);
+    const c3 = new THREE.Color(0x57b85f);
+    const leafColors = [c1, c2, c3];
+    props.forEach((pr, i) => {
+      dummy.position.set(pr.x, 1.3 * pr.scale, pr.z);
+      dummy.rotation.set(0, pr.rot, 0);
+      dummy.scale.set(pr.scale, pr.scale, pr.scale);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+      const ls = pr.scale * (0.9 + (i % 3) * 0.08);
+      dummy.position.set(pr.x, 2.5 * pr.scale + 2.3 * ls, pr.z);
+      dummy.rotation.set(0, pr.rot + i, 0);
+      dummy.scale.set(ls, ls, ls);
+      dummy.updateMatrix();
+      leaves.setMatrixAt(i, dummy.matrix);
+      leaves.setColorAt(i, leafColors[i % leafColors.length]);
+    });
+    trunks.instanceMatrix.needsUpdate = true;
+    leaves.instanceMatrix.needsUpdate = true;
+    if (leaves.instanceColor) leaves.instanceColor.needsUpdate = true;
+    trunks.castShadow = quality === 'high';
+    leaves.castShadow = quality === 'high';
+    group.add(trunks, leaves);
+  } else if (theme.scenery === 'cactus') {
+    const cactusGeo = new THREE.CylinderGeometry(0.34, 0.44, 3.2, 6);
+    const cactusMat = new THREE.MeshLambertMaterial({ color: 0x3f8b50 });
+    const cactus = new THREE.InstancedMesh(cactusGeo, cactusMat, propCount);
+    const rockGeo = new THREE.DodecahedronGeometry(0.9, 0);
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x8d7a66 });
+    const rockCount = Math.ceil(propCount * 0.8);
+    const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    props.forEach((pr, i) => {
+      const s = pr.scale * 1.15;
+      dummy.position.set(pr.x, 1.6 * s, pr.z);
+      dummy.rotation.set(0, pr.rot, 0);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      cactus.setMatrixAt(i, dummy.matrix);
+    });
+    for (let i = 0; i < rockCount; i++) {
+      const ang = rng() * Math.PI * 2;
+      const p = samples.points[Math.floor(rng() * samples.count)];
+      const nm = samples.normals[Math.floor(rng() * samples.count)];
+      const lateral = (rng() < 0.5 ? -1 : 1) * (half + 7 + rng() * 22);
+      const s = 0.5 + rng() * 1.4;
+      dummy.position.set(p.x + nm.x * lateral, 0.35 * s, p.z + nm.z * lateral);
+      dummy.rotation.set(rng() * 0.5, ang, rng() * 0.5);
+      dummy.scale.set(s, s * 0.75, s);
+      dummy.updateMatrix();
+      rocks.setMatrixAt(i, dummy.matrix);
+    }
+    cactus.instanceMatrix.needsUpdate = true;
+    rocks.instanceMatrix.needsUpdate = true;
+    cactus.castShadow = quality === 'high';
+    rocks.castShadow = quality === 'high';
+    group.add(cactus, rocks);
+  } else {
+    const crystalGeo = new THREE.OctahedronGeometry(0.85, 0);
+    const crystalMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const crystals = new THREE.InstancedMesh(crystalGeo, crystalMat, propCount);
+    const neonA = new THREE.Color(0x00f5ff);
+    const neonB = new THREE.Color(0xff2fd0);
+    const neonC = new THREE.Color(0x9b6bff);
+    props.forEach((pr, i) => {
+      const h = 3.0 + (i % 4) * 1.1;
+      dummy.position.set(pr.x, h * 0.85, pr.z);
+      dummy.rotation.set(0, pr.rot, 0);
+      dummy.scale.set(pr.scale * 0.9, h, pr.scale * 0.9);
+      dummy.updateMatrix();
+      crystals.setMatrixAt(i, dummy.matrix);
+      crystals.setColorAt(i, [neonA, neonB, neonC][i % 3]);
+    });
+    crystals.instanceMatrix.needsUpdate = true;
+    if (crystals.instanceColor) crystals.instanceColor.needsUpdate = true;
+    group.add(crystals);
+  }
+
+  return {
+    group,
+    itemBoxes,
+    padMeshes,
+    dispose: () => disposeGroup(group),
+  };
+}

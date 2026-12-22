@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Slop Kart</title>
+    <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <div id="hud" class="hidden">
+        <div class="hud-top">
+          <div class="hud-block hud-lap"><span class="hud-label">LAP</span><span id="hud-lap" class="hud-big">1/3</span></div>
+          <div class="hud-block hud-time"><span id="hud-time" class="hud-big mono">0:00.00</span><span id="hud-lap-time" class="hud-sub mono">LAP 0:00.00</span></div>
+          <div class="hud-block hud-pos"><span class="hud-label">POS</span><span id="hud-pos" class="hud-big">1st</span><span id="hud-pos-total" class="hud-sub">/ 4</span></div>
+        </div>
+        <canvas id="minimap" width="150" height="150"></canvas>
+        <div class="hud-bottom">
+          <div class="hud-speed">
+            <span id="hud-speed-value" class="hud-big mono">0</span><span class="hud-label">KM/H</span>
+            <div id="drift-wrap" class="drift-wrap hidden">
+              <div class="drift-label">DRIFT</div>
+              <div class="drift-bar"><div id="hud-drift-fill" class="drift-fill"></div></div>
+            </div>
+          </div>
+          <div class="hud-item">
+            <div id="item-slot" class="item-slot empty"><span id="item-icon">?</span></div>
+            <div id="item-name" class="item-name">NO ITEM</div>
+          </div>
+        </div>
+        <div id="toast" class="toast"></div>
+      </div>
+
+      <div id="countdown" class="countdown hidden"><span id="countdown-text">3</span></div>
+
+      <div id="menu" class="overlay">
+        <div class="menu-inner">
+          <div class="brand">
+            <div class="brand-mark">SK</div>
+            <div>
+              <h1>SLOP KART</h1>
+              <p class="tagline">Low-poly arcade kart racing. Pick a track, grab an item, beat your best.</p>
+            </div>
+          </div>
+          <div class="menu-grid">
+            <section class="panel">
+              <h2>Track</h2>
+              <div id="track-list" class="card-list"></div>
+              <div id="track-best" class="best-line">Best: --</div>
+            </section>
+            <section class="panel">
+              <h2>Kart</h2>
+              <div id="kart-list" class="card-list"></div>
+              <h3>Paint</h3>
+              <div id="color-list" class="swatch-list"></div>
+            </section>
+            <section class="panel">
+              <h2>Race Setup</h2>
+              <div class="field">
+                <label>Difficulty</label>
+                <div id="difficulty-list" class="segmented"></div>
+              </div>
+              <div class="field">
+                <label>Quality</label>
+                <select id="quality-select">
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </div>
+              <label class="check"><input id="reduced-effects" type="checkbox" /> Reduced effects</label>
+              <label class="check"><input id="sound-toggle" type="checkbox" checked /> Sound</label>
+              <div class="controls-hint">
+                <strong>Controls</strong>
+                <span>W / Up — accelerate</span>
+                <span>S / Down — brake / reverse</span>
+                <span>A D / Left Right — steer</span>
+                <span>Shift — drift (release to boost)</span>
+                <span>Space / E — use item</span>
+                <span>R — respawn &nbsp; P / Esc — pause</span>
+              </div>
+            </section>
+          </div>
+          <div class="menu-actions">
+            <button id="start-button" class="btn btn-primary">START RACE</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="pause" class="overlay hidden">
+        <div class="panel pause-panel">
+          <h2>PAUSED</h2>
+          <p class="pause-note">Take a breather. The kart will wait.</p>
+          <div class="overlay-actions">
+            <button id="resume-button" class="btn btn-primary">RESUME</button>
+            <button id="restart-button" class="btn">RESTART</button>
+            <button id="quit-button" class="btn">QUIT TO MENU</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="results" class="overlay hidden">
+        <div class="panel results-panel">
+          <h2 id="results-title">FINISH!</h2>
+          <div id="results-sub" class="results-sub"></div>
+          <div id="results-table" class="results-table"></div>
+          <div id="results-best" class="best-line"></div>
+          <div class="overlay-actions">
+            <button id="again-button" class="btn btn-primary">RACE AGAIN</button>
+            <button id="setup-button" class="btn">CHANGE SETUP</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="touch-controls" class="touch-controls hidden">
+        <div class="touch-left">
+          <button class="touch-btn" data-action="left" aria-label="Steer left">◀</button>
+          <button class="touch-btn" data-action="right" aria-label="Steer right">▶</button>
+        </div>
+        <div class="touch-right">
+          <button class="touch-btn touch-item" data-action="item" aria-label="Use item">ITEM</button>
+          <button class="touch-btn touch-drift" data-action="drift" aria-label="Drift">DRIFT</button>
+          <button class="touch-btn touch-brake" data-action="brake" aria-label="Brake">▼</button>
+          <button class="touch-btn touch-gas" data-action="accelerate" aria-label="Accelerate">▲</button>
+        </div>
+      </div>
+
+      <div id="fallback" class="overlay hidden">
+        <div class="panel fallback-panel">
+          <h2>WebGL 2 is required</h2>
+          <p id="fallback-message">Slop Kart could not start the 3D renderer. Try a current version of Chrome, Firefox, Edge, or Safari with hardware acceleration enabled.</p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
