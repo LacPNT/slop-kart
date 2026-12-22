@@ -424,9 +424,44 @@ export class UI {
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 5.5;
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(24,28,48,1)';
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
+    // Draw each route section so stacked/upper layers stay identifiable on the minimap.
+    const palette = ['#8ef7ff', '#ff5cd6', '#ffe066', '#7cf29a', '#9b6bff', '#ff9f43'];
+    const count = samples.count;
+    for (const sec of samples.sections) {
+      const startIdx = sec.startIndex;
+      const steps = ((sec.endIndex - startIdx + count) % count) || count;
+      ctx.beginPath();
+      for (let k = 0; k <= steps; k++) {
+        const p = samples.points[(startIdx + k) % count];
+        const x = ox + p.x * scale;
+        const y = oz + p.z * scale;
+        if (k === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      if (samples.mode === 'space') {
+        ctx.strokeStyle = palette[sec.sector % palette.length];
+        ctx.lineWidth = sec.layer === 'upper' ? 3.2 : 2.2;
+      } else {
+        ctx.strokeStyle = sec.layer === 'upper' ? '#ffd166' : 'rgba(24,28,48,1)';
+        ctx.lineWidth = sec.layer === 'upper' ? 3 : 2.6;
+      }
+      ctx.stroke();
+    }
+    // Branch routes (the split high/low choice) are drawn on top of the main loop.
+    for (const branch of samples.branches ?? []) {
+      ctx.beginPath();
+      for (let i = 0; i < branch.count; i++) {
+        const p = branch.points[i];
+        const x = ox + p.x * scale;
+        const y = oz + p.z * scale;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      const sector = branch.sections[0]?.sector ?? 3;
+      ctx.strokeStyle = samples.mode === 'space' ? palette[sector % palette.length] : '#ffe066';
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+    }
     for (const k of karts) {
       const x = ox + k.x * scale;
       const y = oz + k.z * scale;

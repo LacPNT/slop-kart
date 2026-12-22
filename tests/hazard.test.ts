@@ -29,6 +29,7 @@ function placeOnHazard(race: RaceState, time: number): void {
   const tp = pointAtProgress(race.samples, hazard.def.progress, hp.lateral);
   const k = race.player;
   k.x = tp.point.x;
+  k.y = tp.point.y;
   k.z = tp.point.z;
   k.heading = Math.atan2(tp.tangent.x, tp.tangent.z);
   k.speed = 15;

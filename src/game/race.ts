@@ -1,5 +1,12 @@
 import type { DifficultyKey, HazardDef, KartStats, SurfaceKind, TrackDefinition, TrackSamples, Vec2 } from './types';
-import { buildCenterline, nearestOnTrack, pointAtProgress } from '../track/centerline';
+import {
+  branchLocalProgress,
+  buildTrackSamples,
+  getBranchSamples,
+  nearestOnTrack,
+  pointAtBranchProgress,
+  pointAtProgress,
+} from '../track/centerline';
 import { hazardPointAt } from '../track/hazards';
 import type { NearestInfo } from './types';
 import {
@@ -23,7 +30,7 @@ import {
 } from './constants';
 import type { ItemId } from './constants';
 import { clamp, mulberry32, normalizeAngle, wrap01, wrapDelta } from './math';
-import { stepKartPhysics } from './physics';
+import { stepKartPhysics, stepSpacePhysics } from './physics';
 import type { KartInput } from './physics';
 import { chooseAIInput } from './ai';
 import { pairKey, resolveKartPair } from './collision';
@@ -39,6 +46,7 @@ export interface RaceEvent {
   text?: string;
   impact?: number;
   x?: number;
+  y?: number;
   z?: number;
 }
 
@@ -50,12 +58,27 @@ export interface RaceKart {
   colorIndex: number;
   color: string;
   x: number;
+  y: number;
   z: number;
   prevX: number;
+  prevY: number;
   prevZ: number;
   heading: number;
+  /** Attitude from the route frame (ground) or flight state (space). */
+  pitch: number;
+  roll: number;
+  /** Space-mode velocity; unused (zero) in ground mode. */
+  vx: number;
+  vy: number;
+  vz: number;
   speed: number;
   radius: number;
+  sectionId: string;
+  heightError: number;
+  /** Route branch id, or null when on the main route. */
+  branchId: string | null;
+  /** AI preference for the high branch when one is available. */
+  aiHighRoute: boolean;
   wobbleTimer: number;
   lap: number;
   nextCheckpoint: number;
@@ -101,8 +124,10 @@ export interface Projectile {
   ownerId: number;
   kind: 'straight' | 'homing';
   x: number;
+  y: number;
   z: number;
   heading: number;
+  pitch: number;
   speed: number;
   life: number;
   targetId: number | null;
@@ -114,8 +139,10 @@ export interface Trap {
   slot: number;
   ownerId: number;
   x: number;
+  y: number;
   z: number;
   life: number;
+  branchId: string | null;
   dead: boolean;
 }
 
@@ -123,22 +150,29 @@ export interface RuntimeBox {
   active: boolean;
   timer: number;
   x: number;
+  y: number;
   z: number;
+  branchId: string | null;
 }
 
 export interface RuntimePad {
   progress: number;
   lateral: number;
+  height: number;
   x: number;
+  y: number;
   z: number;
   index: number;
+  branchId: string | null;
 }
 
 export interface RuntimeHazard {
   def: HazardDef;
   x: number;
+  y: number;
   z: number;
   radius: number;
+  branchId: string | null;
 }
 
 export interface RaceState {
@@ -166,10 +200,10 @@ export interface RaceState {
 const samplesCache = new Map<string, TrackSamples>();
 
 export function getTrackSamples(track: TrackDefinition): TrackSamples {
-  const key = track.id + '|' + track.width + '|' + track.points.length;
+  const key = track.id + '|' + track.width + '|' + track.points.length + '|' + (track.mode ?? 'ground');
   let cached = samplesCache.get(key);
   if (!cached) {
-    cached = buildCenterline(track.points, track.width, track.checkpoints >= 12 ? 560 : 480);
+    cached = buildTrackSamples(track, track.checkpoints >= 12 ? 560 : 480);
     samplesCache.set(key, cached);
   }
   return cached;
@@ -239,6 +273,7 @@ export function createRace(opts: CreateRaceOptions): RaceState {
     const startProgress = wrap01(startS / L);
     const tp = pointAtProgress(samples, startProgress, gridSlotLateral(slot));
     const heading = Math.atan2(tp.tangent.x, tp.tangent.z);
+    const pitch = Math.asin(clamp(tp.tangent.y, -1, 1));
     const aiLine = isPlayer ? 0 : AI_LINE_OFFSETS[slot % AI_LINE_OFFSETS.length];
 
     const kart: RaceKart = {
@@ -249,12 +284,23 @@ export function createRace(opts: CreateRaceOptions): RaceState {
       colorIndex: colorIdx,
       color: KART_COLORS[colorIdx].hex,
       x: tp.point.x,
+      y: tp.point.y,
       z: tp.point.z,
       prevX: tp.point.x,
+      prevY: tp.point.y,
       prevZ: tp.point.z,
       heading,
+      pitch,
+      roll: samples.banking[tp.index],
+      vx: 0,
+      vy: 0,
+      vz: 0,
       speed: 0,
       radius: KART_COLLIDER_RADIUS,
+      sectionId: tp.sectionId,
+      heightError: 0,
+      branchId: null,
+      aiHighRoute: !isPlayer && (slot % 2 === 0 || stats.id === 'speedster'),
       wobbleTimer: 0,
       lap: 1,
       nextCheckpoint: 1 % track.checkpoints,
@@ -297,19 +343,58 @@ export function createRace(opts: CreateRaceOptions): RaceState {
   }
 
   const itemBoxes: RuntimeBox[] = track.itemBoxes.map((b) => {
-    const tp = pointAtProgress(samples, b.progress, b.lateral);
-    return { active: true, timer: 0, x: tp.point.x, z: tp.point.z };
+    const tp = pointAtProgress(samples, b.progress, b.lateral, b.height ?? 0);
+    return { active: true, timer: 0, x: tp.point.x, y: tp.point.y, z: tp.point.z, branchId: null };
   });
 
   const boostPads: RuntimePad[] = track.boostPads.map((p) => {
-    const tp = pointAtProgress(samples, p.progress, p.lateral);
-    return { progress: p.progress, lateral: p.lateral, x: tp.point.x, z: tp.point.z, index: tp.index };
+    const height = p.height ?? 0;
+    const tp = pointAtProgress(samples, p.progress, p.lateral, height);
+    return {
+      progress: p.progress,
+      lateral: p.lateral,
+      height,
+      x: tp.point.x,
+      y: tp.point.y,
+      z: tp.point.z,
+      index: tp.index,
+      branchId: null,
+    };
   });
 
   const hazards: RuntimeHazard[] = track.hazards.map((def) => {
     const hp = hazardPointAt(samples, def, 0);
-    return { def, x: hp.point.x, z: hp.point.z, radius: hp.radius };
+    return { def, x: hp.point.x, y: hp.point.y, z: hp.point.z, radius: hp.radius, branchId: null };
   });
+
+  // Branch-specific pickups, pads and hazards live on their own route.
+  for (const branch of samples.branches ?? []) {
+    const def = track.branches?.find((b) => b.id === branch.id);
+    if (!def) continue;
+    for (const b of def.itemBoxes ?? []) {
+      const tp = pointAtBranchProgress(branch, b.progress, b.lateral, b.height ?? 0);
+      itemBoxes.push({ active: true, timer: 0, x: tp.point.x, y: tp.point.y, z: tp.point.z, branchId: branch.id });
+    }
+    for (const p of def.boostPads ?? []) {
+      const height = p.height ?? 0;
+      const tp = pointAtBranchProgress(branch, p.progress, p.lateral, height);
+      boostPads.push({
+        progress: p.progress,
+        lateral: p.lateral,
+        height,
+        x: tp.point.x,
+        y: tp.point.y,
+        z: tp.point.z,
+        index: tp.index,
+        branchId: branch.id,
+      });
+    }
+    for (const hdef of def.hazards ?? []) {
+      const localDef = { ...hdef, progress: branchLocalProgress(branch, hdef.progress) };
+      const hp = hazardPointAt(branch, localDef, 0);
+      hazards.push({ def: hdef, x: hp.point.x, y: hp.point.y, z: hp.point.z, radius: hp.radius, branchId: branch.id });
+    }
+  }
 
   const player = karts[playerSlot];
 
@@ -358,10 +443,15 @@ function updateCheckpoints(race: RaceState, k: RaceKart, near: NearestInfo): voi
   const cpProgress = cpIndex / M;
   const dMeters = Math.abs(wrapDelta(k.progress - cpProgress)) * L;
   const gateHalf = race.samples.halfWidth + 2.5;
-  const fx = Math.sin(k.heading);
-  const fz = Math.cos(k.heading);
-  const forwardDot = fx * near.tangent.x + fz * near.tangent.z;
-  if (dMeters < 8 && Math.abs(k.lateral) <= gateHalf && k.speed > 0.2 && forwardDot > 0.25) {
+  const gateY = pointAtProgress(race.samples, cpProgress, 0).point.y;
+  const gateHeight = race.track.mode === 'space' ? (race.track.space?.gateHeight ?? 6) : 3.5;
+  const cosP = Math.cos(k.pitch);
+  const forwardDot =
+    Math.sin(k.heading) * cosP * near.tangent.x +
+    Math.sin(k.pitch) * near.tangent.y +
+    Math.cos(k.heading) * cosP * near.tangent.z;
+  const verticalOk = Math.abs(k.y - gateY) <= gateHeight;
+  if (dMeters < 8 && Math.abs(k.lateral) <= gateHalf && verticalOk && k.speed > 0.2 && forwardDot > 0.25) {
     if (cpIndex === 0) {
       const lapTime = race.time - k.lapStartTime;
       k.lastLapTime = lapTime;
@@ -392,10 +482,17 @@ export function respawnKart(race: RaceState, kart: RaceKart): void {
   const progress = wrap01(kart.lastCheckpointS / L);
   const tp = pointAtProgress(race.samples, progress, 0);
   kart.x = tp.point.x;
+  kart.y = tp.point.y;
   kart.z = tp.point.z;
   kart.prevX = tp.point.x;
+  kart.prevY = tp.point.y;
   kart.prevZ = tp.point.z;
   kart.heading = Math.atan2(tp.tangent.x, tp.tangent.z);
+  kart.pitch = Math.asin(clamp(tp.tangent.y, -1, 1));
+  kart.roll = race.samples.banking[tp.index];
+  kart.vx = 0;
+  kart.vy = 0;
+  kart.vz = 0;
   kart.speed = 0;
   kart.wobbleTimer = 0;
   kart.drifting = false;
@@ -412,6 +509,9 @@ export function respawnKart(race: RaceState, kart: RaceKart): void {
   kart.progress = progress;
   kart.progressMeters = progress * L;
   kart.lateral = 0;
+  kart.heightError = 0;
+  kart.sectionId = tp.sectionId;
+  kart.branchId = null;
   kart.raceDistance = (kart.lap - 1) * L + kart.progressMeters;
   kart.aiStuckTimer = 0;
   kart.aiStuckX = kart.x;
@@ -461,8 +561,10 @@ function freeSlot(items: { slot: number }[], max: number): number {
 export function useItem(race: RaceState, kart: RaceKart): boolean {
   const item = kart.item;
   if (!item || kart.itemCooldown > 0 || kart.finished || race.phase !== 'racing') return false;
-  const fx = Math.sin(kart.heading);
-  const fz = Math.cos(kart.heading);
+  const cosP = Math.cos(kart.pitch);
+  const fx = Math.sin(kart.heading) * cosP;
+  const fy = Math.sin(kart.pitch);
+  const fz = Math.cos(kart.heading) * cosP;
 
   if (item === 'boost') {
     kart.boostTimer = Math.max(kart.boostTimer, 2.4);
@@ -477,8 +579,10 @@ export function useItem(race: RaceState, kart: RaceKart): boolean {
         ownerId: kart.id,
         kind: 'straight',
         x: kart.x + fx * 2.8,
+        y: kart.y + fy * 2.8,
         z: kart.z + fz * 2.8,
         heading: kart.heading,
+        pitch: kart.pitch,
         speed: 44,
         life: 4.5,
         targetId: null,
@@ -499,8 +603,10 @@ export function useItem(race: RaceState, kart: RaceKart): boolean {
         ownerId: kart.id,
         kind: 'homing',
         x: kart.x + fx * 2.4,
+        y: kart.y + fy * 2.4,
         z: kart.z + fz * 2.4,
         heading: kart.heading,
+        pitch: kart.pitch,
         speed: 33,
         life: 6.0,
         targetId: target ? target.id : null,
@@ -514,9 +620,11 @@ export function useItem(race: RaceState, kart: RaceKart): boolean {
         id: race.nextEntityId++,
         slot,
         ownerId: kart.id,
-        x: kart.x - fx * 3.4,
-        z: kart.z - fz * 3.4,
+        x: kart.x - Math.sin(kart.heading) * 3.4,
+        y: kart.y,
+        z: kart.z - Math.cos(kart.heading) * 3.4,
         life: 14,
+        branchId: kart.branchId,
         dead: false,
       });
     }
@@ -551,38 +659,61 @@ function applyHit(race: RaceState, kart: RaceKart, kind: 'projectile' | 'trap'):
   return true;
 }
 
+function hazardPointFor(race: RaceState, h: RuntimeHazard, time: number) {
+  if (h.branchId) {
+    const branch = getBranchSamples(race.samples, h.branchId);
+    if (branch) {
+      const localDef = { ...h.def, progress: branchLocalProgress(branch, h.def.progress) };
+      return hazardPointAt(branch, localDef, time);
+    }
+  }
+  return hazardPointAt(race.samples, h.def, time);
+}
+
 function updateSweepers(race: RaceState): void {
   for (const h of race.hazards) {
-    const hp = hazardPointAt(race.samples, h.def, race.time);
+    const hp = hazardPointFor(race, h, race.time);
     h.x = hp.point.x;
+    h.y = hp.point.y;
     h.z = hp.point.z;
     h.radius = hp.radius;
   }
+  const space = race.track.mode === 'space';
   for (const k of race.karts) {
     if (k.finished || k.hazardCooldown > 0 || k.invulnTimer > 0) continue;
     for (const h of race.hazards) {
+      if ((h.branchId ?? null) !== (k.branchId ?? null)) continue;
       const dx = k.x - h.x;
+      const dy = k.y - h.y;
       const dz = k.z - h.z;
       const reach = h.radius + k.radius * 0.7;
-      const d2 = dx * dx + dz * dz;
+      const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > reach * reach) continue;
       if (k.shieldTimer > 0) {
         k.shieldTimer = 0;
         race.events.push({ type: 'shieldblock', kartId: k.id });
         k.hazardCooldown = 1.0;
-      } else {
-        k.drifting = false;
-        k.driftCharge = 0;
-        k.driftDir = 0;
-        k.stunTimer = Math.max(k.stunTimer, 0.22);
-        k.slowTimer = Math.max(k.slowTimer, 1.1);
-        k.speed *= 0.55;
-        k.hazardCooldown = 1.4;
-        race.events.push({ type: 'hazard', kartId: k.id, x: h.x, z: h.z });
+        break;
       }
+      k.drifting = false;
+      k.driftCharge = 0;
+      k.driftDir = 0;
+      k.stunTimer = Math.max(k.stunTimer, 0.22);
+      k.slowTimer = Math.max(k.slowTimer, 1.1);
+      if (space) {
+        k.vx *= 0.55;
+        k.vy *= 0.55;
+        k.vz *= 0.55;
+      } else {
+        k.speed *= 0.55;
+      }
+      k.hazardCooldown = 1.4;
+      race.events.push({ type: 'hazard', kartId: k.id, x: h.x, y: h.y, z: h.z });
       const d = Math.sqrt(d2) || 1;
-      k.x += (dx / d) * (reach - d + 0.05);
-      k.z += (dz / d) * (reach - d + 0.05);
+      const push = reach - d + 0.05;
+      k.x += (dx / d) * push;
+      k.z += (dz / d) * push;
+      if (space) k.y += (dy / d) * push;
       break;
     }
   }
@@ -599,20 +730,36 @@ function updateHazards(race: RaceState, dt: number): void {
     if (p.kind === 'homing' && p.targetId !== null) {
       const target = race.karts.find((k) => k.id === p.targetId);
       if (target && !target.finished) {
-        const desired = Math.atan2(target.x - p.x, target.z - p.z);
+        const dx = target.x - p.x;
+        const dy = target.y - p.y;
+        const dz = target.z - p.z;
+        const desired = Math.atan2(dx, dz);
+        const desiredPitch = Math.atan2(dy, Math.hypot(dx, dz));
         const diff = normalizeAngle(desired - p.heading);
         const maxTurn = 3.4 * dt;
         p.heading += clamp(diff, -maxTurn, maxTurn);
+        p.pitch += clamp(desiredPitch - p.pitch, -2.4 * dt, 2.4 * dt);
+        p.pitch = clamp(p.pitch, -0.9, 0.9);
       }
     }
-    p.x += Math.sin(p.heading) * p.speed * dt;
-    p.z += Math.cos(p.heading) * p.speed * dt;
+    const pCos = Math.cos(p.pitch);
+    p.x += Math.sin(p.heading) * pCos * p.speed * dt;
+    p.z += Math.cos(p.heading) * pCos * p.speed * dt;
+    p.y += Math.sin(p.pitch) * p.speed * dt;
+    if (race.track.mode !== 'space') {
+      // Ground shots follow road height so hills and overpasses do not make them miss.
+      const near = nearestOnTrack(race.samples, p.x, p.z, -1, 60, p.y);
+      p.y = near.y;
+    }
 
     for (const k of race.karts) {
       if (k.id === p.ownerId || k.finished) continue;
       const dx = k.x - p.x;
+      const dy = k.y - p.y;
       const dz = k.z - p.z;
-      if (dx * dx + dz * dz < PROJECTILE_RADIUS * PROJECTILE_RADIUS) {
+      const d2 = race.track.mode === 'space' ? dx * dx + dy * dy + dz * dz : dx * dx + dz * dz;
+      const inRange = race.track.mode === 'space' ? d2 < PROJECTILE_RADIUS * PROJECTILE_RADIUS : d2 < PROJECTILE_RADIUS * PROJECTILE_RADIUS && Math.abs(dy) < 2.5;
+      if (inRange) {
         applyHit(race, k, 'projectile');
         p.dead = true;
         break;
@@ -631,9 +778,13 @@ function updateHazards(race: RaceState, dt: number): void {
     for (const k of race.karts) {
       if (k.finished) continue;
       if (k.id === t.ownerId && t.life > 13.4) continue;
+      if ((t.branchId ?? null) !== (k.branchId ?? null)) continue;
       const dx = k.x - t.x;
+      const dy = k.y - t.y;
       const dz = k.z - t.z;
-      if (dx * dx + dz * dz < TRAP_RADIUS * TRAP_RADIUS) {
+      const d2 = race.track.mode === 'space' ? dx * dx + dy * dy + dz * dz : dx * dx + dz * dz;
+      const inRange = race.track.mode === 'space' ? d2 < TRAP_RADIUS * TRAP_RADIUS : d2 < TRAP_RADIUS * TRAP_RADIUS && Math.abs(dy) < 2.5;
+      if (inRange) {
         const triggered = applyHit(race, k, 'trap');
         if (triggered) {
           t.dead = true;
@@ -651,9 +802,11 @@ function updateItemBoxes(race: RaceState, dt: number): void {
     if (box.active) {
       for (const k of race.karts) {
         if (k.finished || k.item !== null || k.itemCooldown > 0) continue;
+        if ((box.branchId ?? null) !== (k.branchId ?? null)) continue;
         const dx = k.x - box.x;
+        const dy = k.y - box.y;
         const dz = k.z - box.z;
-        if (dx * dx + dz * dz < ITEM_BOX_RADIUS * ITEM_BOX_RADIUS) {
+        if (dx * dx + dy * dy + dz * dz < ITEM_BOX_RADIUS * ITEM_BOX_RADIUS) {
           k.item = rollItem(race, k);
           k.itemCooldown = 0.3;
           k.aiItemTimer = k.aiItemDelay * (0.6 + race.rng() * 0.8);
@@ -681,6 +834,8 @@ function resolveKartCollisions(race: RaceState): void {
       const b = karts[j];
       if (a.finished || b.finished) continue;
       if (a.invulnTimer > 0 || b.invulnTimer > 0) continue;
+      // Karts on different road layers (overpass) do not collide.
+      if (Math.abs(a.y - b.y) > 2.5) continue;
       const key = pairKey(a.id, b.id);
       const cooldown = race.contactCooldowns[key] ?? 0;
       const res = resolveKartPair(
@@ -714,6 +869,16 @@ function resolveKartCollisions(race: RaceState): void {
         b.z += res.nz * res.correction;
       }
       if (res.impact > 0 && cooldown <= 0) {
+        if (race.track.mode === 'space') {
+          const la = 1 - res.speedLoss;
+          const lb = 1 - res.speedLoss;
+          a.vx *= la;
+          a.vy *= la;
+          a.vz *= la;
+          b.vx *= lb;
+          b.vy *= lb;
+          b.vz *= lb;
+        }
         a.speed *= 1 - res.speedLoss;
         b.speed *= 1 - res.speedLoss;
         a.heading = normalizeAngle(a.heading + res.headingDeltaA);
@@ -727,11 +892,66 @@ function resolveKartCollisions(race: RaceState): void {
           otherId: b.id,
           impact: res.impact,
           x: res.x,
+          y: (a.y + b.y) / 2,
           z: res.z,
         });
       }
     }
   }
+}
+
+interface ResolvedNear {
+  near: NearestInfo;
+  branchId: string | null;
+}
+
+function getRouteSamples(main: TrackSamples, branchId: string | null): TrackSamples {
+  if (!branchId) return main;
+  return getBranchSamples(main, branchId) ?? main;
+}
+
+/**
+ * Route selection: stay on the current route, enter a branch only inside its
+ * split corridor, and merge back to the main route near the branch end.
+ */
+function resolveKartNear(race: RaceState, k: RaceKart, windowSize = 60): ResolvedNear {
+  const main = race.samples;
+  const branches = main.branches ?? [];
+  if (k.branchId) {
+    const branch = getBranchSamples(main, k.branchId);
+    if (branch) {
+      const bn = nearestOnTrack(branch, k.x, k.z, k.nearestIndex, windowSize, k.y, branch.id);
+      if (bn.progress >= branch.endProgress - 0.003) {
+        const mn = nearestOnTrack(main, k.x, k.z, -1, 60, k.y);
+        if (mn.distance <= bn.distance + 0.35) return { near: mn, branchId: null };
+      }
+      return { near: bn, branchId: branch.id };
+    }
+  }
+  const mn = nearestOnTrack(main, k.x, k.z, k.nearestIndex, windowSize, k.y, k.sectionId);
+  for (const branch of branches) {
+    const span = branch.endProgress - branch.startProgress;
+    if (span <= 1e-6) continue;
+    // Signed progress relative to the split, plus approach window before it.
+    const rel = (((mn.progress - branch.startProgress) + 1.5) % 1) - 0.5;
+    if (rel < -0.02 || rel > span * 0.55) continue;
+    const bn = nearestOnTrack(branch, k.x, k.z, -1, branch.count, k.y, branch.id);
+    if (Math.abs(bn.lateral) > branch.halfWidth + 1.5) continue;
+    if (main.mode === 'space') {
+      if (Math.abs(bn.heightError) > 6.5) continue;
+    } else if (Math.abs(bn.heightError) > 1.2) {
+      continue;
+    }
+    if (k.aiHighRoute) {
+      // AI that chose the high branch may commit as soon as it is inside the corridor.
+      if (bn.distance <= mn.distance + 0.8) return { near: bn, branchId: branch.id };
+    } else {
+      // Everyone else must be measurably closer to the branch after it has separated.
+      const separation = Math.hypot(bn.point.x - mn.point.x, bn.point.y - mn.point.y, bn.point.z - mn.point.z);
+      if (separation >= 2.5 && bn.distance + 1.2 < mn.distance) return { near: bn, branchId: branch.id };
+    }
+  }
+  return { near: mn, branchId: null };
 }
 
 export function updateRace(race: RaceState, dt: number, playerInput: KartInput, useItemPressed = false): void {
@@ -772,19 +992,32 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
   }
 
   // 1-4: sample surface, choose input, remember previous position, step physics
+  const samples = race.samples;
+  const space = race.track.mode === 'space';
+  const spaceCfg = race.track.space ?? { drag: 0.16, attraction: 0.7, recoveryAttraction: 2.8, recoveryRadius: 26, gateHeight: 6 };
   for (const k of race.karts) {
-    let near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 60);
-    k.offroad = Math.abs(near.lateral) > race.samples.halfWidth + 0.4;
-    k.surface = k.offroad ? 'offroad' : 'road';
+    const resolved = resolveKartNear(race, k, 60);
+    if (resolved.branchId !== k.branchId) k.branchId = resolved.branchId;
+    let near = resolved.near;
+    const route = getRouteSamples(samples, k.branchId);
     k.lateral = near.lateral;
+    k.heightError = near.heightError;
     k.nearestIndex = near.index;
     k.progress = near.progress;
     k.progressMeters = near.s;
+    k.sectionId = near.sectionId;
+    if (space) {
+      k.offroad = Math.abs(near.lateral) > route.halfWidth + 1.5 || Math.abs(near.heightError) > 3.5;
+    } else {
+      k.offroad = Math.abs(near.lateral) > route.halfWidth + 0.4;
+    }
+    k.surface = k.offroad ? 'offroad' : 'road';
 
-    if (k.padCooldown <= 0 && k.speed > 2) {
+    if (k.padCooldown <= 0 && Math.abs(k.speed) > 2) {
       for (const pad of race.boostPads) {
-        const dMeters = Math.abs(wrapDelta(near.progress - pad.progress)) * race.samples.length;
-        if (dMeters < 3.2 && Math.abs(near.lateral - pad.lateral) < BOOST_PAD_RADIUS) {
+        if ((pad.branchId ?? null) !== (k.branchId ?? null)) continue;
+        const dMeters = Math.abs(wrapDelta(near.progress - pad.progress)) * samples.length;
+        if (dMeters < 3.2 && Math.abs(near.lateral - pad.lateral) < BOOST_PAD_RADIUS && Math.abs(k.y - pad.y) < 2.6) {
           k.boostTimer = Math.max(k.boostTimer, 1.3);
           k.padCooldown = 1.2;
           race.events.push({ type: 'boostpad', kartId: k.id });
@@ -807,10 +1040,40 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
     }
 
     k.prevX = k.x;
+    k.prevY = k.y;
     k.prevZ = k.z;
-    const res = stepKartPhysics(k, input, { surface: k.surface, stats: k.stats, dt: step });
-    if (res.driftBoosted && k.isPlayer) {
-      race.events.push({ type: 'driftboost', kartId: k.id });
+    if (space) {
+      const count = route.count;
+      const spacing = route.spacing;
+      const speedAbs = Math.hypot(k.vx, k.vy, k.vz);
+      const lookDist = 12 + speedAbs * 0.45;
+      const rawAhead = near.index + Math.max(1, Math.round(lookDist / spacing));
+      const aheadIdx = route.closed ? rawAhead % count : Math.min(count - 1, rawAhead);
+      const aheadTangent = route.tangents[aheadIdx];
+      const targetPitch = Math.asin(clamp(aheadTangent.y, -1, 1)) * 0.85;
+      const targetRoll = route.banking[near.index];
+      const corridor = route.halfWidth * 0.75;
+      const outside = Math.abs(near.lateral) > corridor || Math.abs(near.heightError) > 2.5;
+      const pull = outside ? spaceCfg.recoveryAttraction : spaceCfg.attraction;
+      const tangentPull = outside ? pull * 0.6 : 0;
+      const ax = -near.normal.x * near.lateral * pull - near.up.x * near.heightError * pull * 0.8 + near.tangent.x * tangentPull;
+      const ay = -near.normal.y * near.lateral * pull - near.up.y * near.heightError * pull * 0.8 + near.tangent.y * tangentPull;
+      const az = -near.normal.z * near.lateral * pull - near.up.z * near.heightError * pull * 0.8 + near.tangent.z * tangentPull;
+      stepSpacePhysics(k, input, {
+        stats: k.stats,
+        dt: step,
+        targetPitch,
+        targetRoll,
+        attractionX: ax,
+        attractionY: ay,
+        attractionZ: az,
+        drag: spaceCfg.drag,
+      });
+    } else {
+      const res = stepKartPhysics(k, input, { surface: k.surface, stats: k.stats, dt: step });
+      if (res.driftBoosted && k.isPlayer) {
+        race.events.push({ type: 'driftboost', kartId: k.id });
+      }
     }
   }
 
@@ -819,29 +1082,49 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
 
   // 6-8: re-sample positions/surfaces, apply off-road/respawn rules, update checkpoints
   for (const k of race.karts) {
-    let near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 60);
+    const resolved = resolveKartNear(race, k, 60);
+    if (resolved.branchId !== k.branchId) k.branchId = resolved.branchId;
+    let near = resolved.near;
+    const route = getRouteSamples(samples, k.branchId);
     k.nearestIndex = near.index;
     k.progress = near.progress;
     k.progressMeters = near.s;
     k.lateral = near.lateral;
-    k.offroad = Math.abs(near.lateral) > race.samples.halfWidth + 0.4;
+    k.heightError = near.heightError;
+    k.sectionId = near.sectionId;
+    if (space) {
+      k.offroad = Math.abs(near.lateral) > route.halfWidth + 1.5 || Math.abs(near.heightError) > 3.5;
+    } else {
+      k.offroad = Math.abs(near.lateral) > route.halfWidth + 0.4;
+      k.y = near.y + near.normal.y * near.lateral;
+      k.pitch = Math.asin(clamp(near.tangent.y, -1, 1));
+      k.roll = route.banking[near.index];
+    }
     k.surface = k.offroad ? 'offroad' : 'road';
 
     if (k.offroad) k.offroadTime += step;
     else k.offroadTime = 0;
 
-    if (!k.finished && k.respawnCooldown <= 0 && (Math.abs(near.lateral) > race.samples.halfWidth + OFFROAD_LIMIT || k.offroadTime > OFFROAD_TIME_LIMIT)) {
-      respawnKart(race, k);
-      near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 20);
-      k.nearestIndex = near.index;
-      k.progress = near.progress;
-      k.progressMeters = near.s;
-      k.lateral = near.lateral;
-      k.offroad = false;
-      k.surface = 'road';
+    if (!k.finished && k.respawnCooldown <= 0) {
+      const far = space && near.distance > spaceCfg.recoveryRadius;
+      const groundLost = !space && (Math.abs(near.lateral) > route.halfWidth + OFFROAD_LIMIT || k.offroadTime > OFFROAD_TIME_LIMIT);
+      const spaceLost = space && k.offroadTime > 4.5;
+      if (far || groundLost || spaceLost) {
+        respawnKart(race, k);
+        k.branchId = null;
+        near = nearestOnTrack(samples, k.x, k.z, k.nearestIndex, 20, k.y, k.sectionId);
+        k.nearestIndex = near.index;
+        k.progress = near.progress;
+        k.progressMeters = near.s;
+        k.lateral = near.lateral;
+        k.heightError = near.heightError;
+        k.sectionId = near.sectionId;
+        k.offroad = false;
+        k.surface = 'road';
+      }
     }
 
-    k.raceDistance = (k.lap - 1) * race.samples.length + k.progressMeters;
+    k.raceDistance = (k.lap - 1) * samples.length + k.progressMeters;
 
     if (!k.finished) {
       updateCheckpoints(race, k, near);

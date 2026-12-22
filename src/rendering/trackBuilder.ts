@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { LandmarkKind, QualityLevel, TrackDefinition, TrackSamples } from '../game/types';
-import { pointAtProgress } from '../track/centerline';
+import { branchLocalProgress, pointAtBranchProgress, pointAtProgress } from '../track/centerline';
 import { hazardPointAt } from '../track/hazards';
 import { mulberry32 } from '../game/math';
 
@@ -22,11 +22,23 @@ function hashString(s: string): number {
   return h >>> 0;
 }
 
+/** Local orient: local +Z along the tangent, +Y along road up, +X across the road. */
+function frameQuaternion(samples: TrackSamples, index: number): THREE.Quaternion {
+  const n = samples.normals[index];
+  const u = samples.ups[index];
+  const t = samples.tangents[index];
+  const right = new THREE.Vector3(-n.x, -n.y, -n.z);
+  const up = new THREE.Vector3(u.x, u.y, u.z);
+  const fwd = new THREE.Vector3(t.x, t.y, t.z);
+  const m = new THREE.Matrix4().makeBasis(right, up, fwd);
+  return new THREE.Quaternion().setFromRotationMatrix(m);
+}
+
 function ribbonGeometry(
   samples: TrackSamples,
   offA: number,
   offB: number,
-  y: number,
+  lift: number,
   colorFor?: (i: number) => THREE.Color,
 ): THREE.BufferGeometry {
   const n = samples.count;
@@ -36,18 +48,19 @@ function ribbonGeometry(
   for (let i = 0; i < n; i++) {
     const p = samples.points[i];
     const nm = samples.normals[i];
-    const ax = p.x + nm.x * offA;
-    const az = p.z + nm.z * offA;
-    const bx = p.x + nm.x * offB;
-    const bz = p.z + nm.z * offB;
-    positions[i * 6 + 0] = ax;
-    positions[i * 6 + 1] = y;
-    positions[i * 6 + 2] = az;
-    positions[i * 6 + 3] = bx;
-    positions[i * 6 + 4] = y;
-    positions[i * 6 + 5] = bz;
-    normals[i * 6 + 1] = 1;
-    normals[i * 6 + 4] = 1;
+    const u = samples.ups[i];
+    positions[i * 6 + 0] = p.x + nm.x * offA + u.x * lift;
+    positions[i * 6 + 1] = p.y + nm.y * offA + u.y * lift;
+    positions[i * 6 + 2] = p.z + nm.z * offA + u.z * lift;
+    positions[i * 6 + 3] = p.x + nm.x * offB + u.x * lift;
+    positions[i * 6 + 4] = p.y + nm.y * offB + u.y * lift;
+    positions[i * 6 + 5] = p.z + nm.z * offB + u.z * lift;
+    normals[i * 6 + 0] = u.x;
+    normals[i * 6 + 1] = u.y;
+    normals[i * 6 + 2] = u.z;
+    normals[i * 6 + 3] = u.x;
+    normals[i * 6 + 4] = u.y;
+    normals[i * 6 + 5] = u.z;
     if (colors && colorFor) {
       const c = colorFor(i);
       colors[i * 6 + 0] = c.r;
@@ -75,7 +88,7 @@ function ribbonGeometry(
   return geo;
 }
 
-function makeDashGeometry(samples: TrackSamples, y: number): THREE.BufferGeometry {
+function makeDashGeometry(samples: TrackSamples, lift: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
   const n = samples.count;
@@ -87,8 +100,9 @@ function makeDashGeometry(samples: TrackSamples, y: number): THREE.BufferGeometr
       for (const idx of [i0, i1]) {
         const p = samples.points[idx];
         const nm = samples.normals[idx];
-        positions.push(p.x + nm.x * -0.11, y, p.z + nm.z * -0.11);
-        positions.push(p.x + nm.x * 0.11, y, p.z + nm.z * 0.11);
+        const u = samples.ups[idx];
+        positions.push(p.x + nm.x * -0.11 + u.x * lift, p.y + nm.y * -0.11 + u.y * lift, p.z + nm.z * -0.11 + u.z * lift);
+        positions.push(p.x + nm.x * 0.11 + u.x * lift, p.y + nm.y * 0.11 + u.y * lift, p.z + nm.z * 0.11 + u.z * lift);
       }
       indices.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
       v += 4;
@@ -237,6 +251,36 @@ function buildLandmark(kind: LandmarkKind, theme: TrackDefinition['theme'], half
   const stoneMat = new THREE.MeshLambertMaterial({ color: stoneColor });
   const accentMat = new THREE.MeshBasicMaterial({ color: accent });
   const darkMat = new THREE.MeshLambertMaterial({ color: 0x1a1726 });
+
+  if (kind === 'gate') {
+    const radius = half + 0.6;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.34, 8, 24), accentMat);
+    group.add(ring);
+    const inner = new THREE.Mesh(new THREE.TorusGeometry(radius - 0.55, 0.12, 6, 24), new THREE.MeshBasicMaterial({ color: theme.curbA }));
+    group.add(inner);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), accentMat);
+      lamp.position.set(Math.cos(ang) * radius, Math.sin(ang) * radius, 0);
+      group.add(lamp);
+    }
+    return group;
+  }
+
+  if (kind === 'station') {
+    const radius = half + 4.2;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.9, 10, 36), accentMat);
+    group.add(ring);
+    const inner = new THREE.Mesh(new THREE.TorusGeometry(radius - 1.6, 0.32, 8, 36), new THREE.MeshBasicMaterial({ color: theme.curbB }));
+    group.add(inner);
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      lamp.position.set(Math.cos(ang) * radius, Math.sin(ang) * radius, 0);
+      group.add(lamp);
+    }
+    return group;
+  }
 
   if (kind === 'arch' || kind === 'ring') {
     const radius = half + 2.8;
@@ -391,24 +435,88 @@ export function buildTrackVisuals(
   const half = samples.halfWidth;
   const colorA = new THREE.Color(theme.curbA);
   const colorB = new THREE.Color(theme.curbB);
+  const isSpace = theme.scenery === 'space';
+  const sectionLayer = new Map(samples.sections.map((sec) => [sec.id, sec.layer] as const));
+  const roadBase = new THREE.Color(theme.road);
+  const roadUpper = roadBase.clone().lerp(new THREE.Color(theme.accent), 0.24);
+  const roadColorFor = (i: number): THREE.Color =>
+    sectionLayer.get(samples.sectionIds[i]) === 'upper' ? roadUpper : roadBase;
 
-  const ground = new THREE.Mesh(
-    new THREE.CircleGeometry(460, 48),
-    new THREE.MeshLambertMaterial({ color: theme.ground }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = -0.07;
-  ground.receiveShadow = quality !== 'low';
-  group.add(ground);
+  if (!isSpace) {
+    const ground = new THREE.Mesh(
+      new THREE.CircleGeometry(560, 48),
+      new THREE.MeshLambertMaterial({ color: theme.ground }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.15;
+    ground.receiveShadow = quality !== 'low';
+    group.add(ground);
+  }
 
   const road = new THREE.Mesh(
-    ribbonGeometry(samples, -half, half, 0.02),
-    new THREE.MeshLambertMaterial({ color: theme.road, side: THREE.DoubleSide }),
+    ribbonGeometry(samples, -half, half, 0.02, roadColorFor),
+    new THREE.MeshLambertMaterial({ vertexColors: true, color: 0xffffff, side: THREE.DoubleSide }),
   );
   road.receiveShadow = quality !== 'low';
   group.add(road);
 
   const curbMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  // Branch routes: their own road ribbon, curbs and center dashes.
+  for (const branch of samples.branches ?? []) {
+    const branchHalf = branch.halfWidth;
+    const branchColor = roadBase.clone().lerp(new THREE.Color(theme.accent), 0.32);
+    const branchRoad = new THREE.Mesh(
+      ribbonGeometry(branch, -branchHalf, branchHalf, 0.02, () => branchColor),
+      new THREE.MeshLambertMaterial({ vertexColors: true, color: 0xffffff, side: THREE.DoubleSide }),
+    );
+    branchRoad.receiveShadow = quality !== 'low';
+    group.add(branchRoad);
+    for (const side of [1, -1]) {
+      const geo = ribbonGeometry(branch, side * (branchHalf + 0.02), side * (branchHalf + 0.8), 0.035, (i) => (Math.floor(i / 2) % 2 === 0 ? colorA : colorB));
+      group.add(new THREE.Mesh(geo, curbMat));
+    }
+    const branchDashes = new THREE.Mesh(
+      makeDashGeometry(branch, 0.05),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    group.add(branchDashes);
+  }
+
+  if (isSpace) {
+    const starCount = quality === 'low' ? 450 : 950;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const ang = rng() * Math.PI * 2;
+      const elev = (rng() - 0.5) * Math.PI;
+      const rad = 420 + rng() * 260;
+      starPos[i * 3] = Math.cos(ang) * Math.cos(elev) * rad;
+      starPos[i * 3 + 1] = Math.sin(elev) * rad + 40;
+      starPos[i * 3 + 2] = Math.sin(ang) * Math.cos(elev) * rad;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const stars = new THREE.Points(
+      starGeo,
+      new THREE.PointsMaterial({ color: 0xdfe8ff, size: 2.6, sizeAttenuation: true, depthWrite: false, fog: false, transparent: true, opacity: 0.9 }),
+    );
+    group.add(stars);
+
+    const planetPos = new THREE.Vector3(250, 55, -280);
+    const planet = new THREE.Mesh(
+      new THREE.SphereGeometry(62, 24, 16),
+      new THREE.MeshBasicMaterial({ color: 0x2c3b78 }),
+    );
+    planet.position.copy(planetPos);
+    group.add(planet);
+    const planetRing = new THREE.Mesh(
+      new THREE.TorusGeometry(92, 5, 8, 48),
+      new THREE.MeshBasicMaterial({ color: 0x7f8dff, transparent: true, opacity: 0.5 }),
+    );
+    planetRing.position.copy(planetPos);
+    planetRing.rotation.set(1.05, 0.35, 0.2);
+    group.add(planetRing);
+  }
+
   for (const side of [1, -1]) {
     const offA = side * (half + 0.02);
     const offB = side * (half + 0.9);
@@ -424,7 +532,7 @@ export function buildTrackVisuals(
 
   // Start line and gate
   const startTp = pointAtProgress(samples, 0, 0);
-  const startHeading = Math.atan2(startTp.tangent.x, startTp.tangent.z);
+  const startQuat = frameQuaternion(samples, startTp.index);
 
   const checkerTex = makeCheckerTexture();
   const startLine = new THREE.Mesh(
@@ -432,13 +540,13 @@ export function buildTrackVisuals(
     new THREE.MeshBasicMaterial({ map: checkerTex, side: THREE.DoubleSide }),
   );
   startLine.geometry.rotateX(-Math.PI / 2);
-  startLine.position.set(startTp.point.x, 0.055, startTp.point.z);
-  startLine.rotation.y = startHeading;
+  startLine.position.set(startTp.point.x, startTp.point.y + 0.055, startTp.point.z);
+  startLine.quaternion.copy(startQuat);
   group.add(startLine);
 
   const gate = new THREE.Group();
-  gate.position.set(startTp.point.x, 0, startTp.point.z);
-  gate.rotation.y = startHeading;
+  gate.position.set(startTp.point.x, startTp.point.y, startTp.point.z);
+  gate.quaternion.copy(startQuat);
   const pillarMat = new THREE.MeshLambertMaterial({ color: 0x242233 });
   const pillarGeo = new THREE.BoxGeometry(0.65, 5.4, 0.65);
   for (const side of [-1, 1]) {
@@ -469,12 +577,23 @@ export function buildTrackVisuals(
   });
   const padMeshes: THREE.Mesh[] = [];
   for (const pad of track.boostPads) {
-    const tp = pointAtProgress(samples, pad.progress, pad.lateral);
+    const tp = pointAtProgress(samples, pad.progress, pad.lateral, pad.height ?? 0);
     const mesh = new THREE.Mesh(padGeo, padMat);
-    mesh.position.set(tp.point.x, 0.065, tp.point.z);
-    mesh.rotation.y = Math.atan2(tp.tangent.x, tp.tangent.z);
+    mesh.position.set(tp.point.x, tp.point.y + 0.065, tp.point.z);
+    mesh.quaternion.copy(frameQuaternion(samples, tp.index));
     group.add(mesh);
     padMeshes.push(mesh);
+  }
+  for (const branch of samples.branches ?? []) {
+    const def = track.branches?.find((b) => b.id === branch.id);
+    for (const pad of def?.boostPads ?? []) {
+      const tp = pointAtBranchProgress(branch, pad.progress, pad.lateral, pad.height ?? 0);
+      const mesh = new THREE.Mesh(padGeo, padMat);
+      mesh.position.set(tp.point.x, tp.point.y + 0.065, tp.point.z);
+      mesh.quaternion.copy(frameQuaternion(branch, tp.index));
+      group.add(mesh);
+      padMeshes.push(mesh);
+    }
   }
 
   // Item boxes
@@ -483,125 +602,242 @@ export function buildTrackVisuals(
   const boxGeo = new THREE.BoxGeometry(1.25, 1.25, 1.25);
   const itemBoxes: THREE.Mesh[] = [];
   for (const boxDef of track.itemBoxes) {
-    const tp = pointAtProgress(samples, boxDef.progress, boxDef.lateral);
+    const tp = pointAtProgress(samples, boxDef.progress, boxDef.lateral, boxDef.height ?? 0);
     const mesh = new THREE.Mesh(boxGeo, boxMat);
-    mesh.position.set(tp.point.x, 1.35, tp.point.z);
+    const baseY = tp.point.y + 1.35;
+    mesh.position.set(tp.point.x, baseY, tp.point.z);
+    mesh.userData.baseY = baseY;
     group.add(mesh);
     itemBoxes.push(mesh);
+  }
+  for (const branch of samples.branches ?? []) {
+    const def = track.branches?.find((b) => b.id === branch.id);
+    for (const boxDef of def?.itemBoxes ?? []) {
+      const tp = pointAtBranchProgress(branch, boxDef.progress, boxDef.lateral, boxDef.height ?? 0);
+      const mesh = new THREE.Mesh(boxGeo, boxMat);
+      const baseY = tp.point.y + 1.35;
+      mesh.position.set(tp.point.x, baseY, tp.point.z);
+      mesh.userData.baseY = baseY;
+      group.add(mesh);
+      itemBoxes.push(mesh);
+    }
   }
 
   // Sweeper hazards: a moving hazard orb plus a painted warning band across the road.
   const hazardMeshes: THREE.Object3D[] = [];
-  if (track.hazards.length > 0) {
-    const stripeTex = makeHazardStripesTexture();
-    const bandMat = new THREE.MeshBasicMaterial({ map: stripeTex, transparent: true, opacity: 0.82, depthWrite: false, side: THREE.DoubleSide });
-    const orbMat = new THREE.MeshLambertMaterial({ color: 0xff3b30 });
-    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd23f });
-    for (const hazardDef of track.hazards) {
-      const tp = pointAtProgress(samples, hazardDef.progress, 0);
-      const heading = Math.atan2(tp.tangent.x, tp.tangent.z);
-      const band = new THREE.Mesh(new THREE.PlaneGeometry(track.width * 0.96, 2.3), bandMat);
-      band.geometry.rotateX(-Math.PI / 2);
-      band.position.set(tp.point.x, 0.06, tp.point.z);
-      band.rotation.y = heading;
-      group.add(band);
+  const addHazardVisual = (
+    route: TrackSamples,
+    hazardDef: Parameters<typeof hazardPointAt>[1],
+    localDef: Parameters<typeof hazardPointAt>[1],
+    width: number,
+  ): void => {
+    const tp = pointAtProgress(route, localDef.progress, 0, hazardDef.height ?? 0);
+    const band = new THREE.Mesh(new THREE.PlaneGeometry(width * 0.96, 2.3), bandMat!);
+    band.geometry.rotateX(-Math.PI / 2);
+    band.position.set(tp.point.x, tp.point.y + 0.06, tp.point.z);
+    band.quaternion.copy(frameQuaternion(route, tp.index));
+    group.add(band);
 
-      const hp = hazardPointAt(samples, hazardDef, 0);
-      const orb = new THREE.Group();
-      orb.position.set(hp.point.x, 0, hp.point.z);
-      const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), orbMat);
-      ball.scale.setScalar(hp.radius);
-      ball.position.y = hp.radius * 0.95;
-      ball.castShadow = quality === 'high';
-      orb.add(ball);
-      const halo = new THREE.Mesh(new THREE.TorusGeometry(hp.radius * 1.25, 0.14, 6, 16), ringMat);
-      halo.rotation.x = Math.PI / 2;
-      halo.position.y = hp.radius * 0.95;
-      orb.add(halo);
-      group.add(orb);
-      hazardMeshes.push(orb);
+    const hp = hazardPointAt(route, localDef, 0);
+    const orb = new THREE.Group();
+    orb.position.set(hp.point.x, hp.point.y, hp.point.z);
+    const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), orbMat!);
+    ball.scale.setScalar(hp.radius);
+    ball.position.y = hp.radius * 0.95;
+    ball.castShadow = quality === 'high';
+    orb.add(ball);
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(hp.radius * 1.25, 0.14, 6, 16), ringMat!);
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = hp.radius * 0.95;
+    orb.add(halo);
+    group.add(orb);
+    hazardMeshes.push(orb);
+  };
+  let bandMat: THREE.MeshBasicMaterial | null = null;
+  let orbMat: THREE.MeshLambertMaterial | null = null;
+  let ringMat: THREE.MeshBasicMaterial | null = null;
+  if (track.hazards.length > 0 || (samples.branches ?? []).some((b) => (track.branches?.find((d) => d.id === b.id)?.hazards?.length ?? 0) > 0)) {
+    const stripeTex = makeHazardStripesTexture();
+    bandMat = new THREE.MeshBasicMaterial({ map: stripeTex, transparent: true, opacity: 0.82, depthWrite: false, side: THREE.DoubleSide });
+    orbMat = new THREE.MeshLambertMaterial({ color: 0xff3b30 });
+    ringMat = new THREE.MeshBasicMaterial({ color: 0xffd23f });
+    for (const hazardDef of track.hazards) {
+      addHazardVisual(samples, hazardDef, hazardDef, track.width);
+    }
+    for (const branch of samples.branches ?? []) {
+      const def = track.branches?.find((b) => b.id === branch.id);
+      for (const hazardDef of def?.hazards ?? []) {
+        const localDef = { ...hazardDef, progress: branchLocalProgress(branch, hazardDef.progress) };
+        addHazardVisual(branch, hazardDef, localDef, branch.width);
+      }
     }
   }
 
   // Landmarks at section boundaries: navigation cues visible on approach.
   for (const landmark of track.landmarks) {
-    const tp = pointAtProgress(samples, landmark.progress, landmark.lateral ?? 0);
+    const tp = pointAtProgress(samples, landmark.progress, landmark.lateral ?? 0, landmark.height ?? 0);
     const lm = buildLandmark(landmark.kind, theme, half);
-    lm.position.set(tp.point.x, 0, tp.point.z);
-    lm.rotation.y = Math.atan2(tp.tangent.x, tp.tangent.z);
+    lm.position.set(tp.point.x, tp.point.y, tp.point.z);
+    if (landmark.kind === 'arch' || landmark.kind === 'ring' || landmark.kind === 'gate' || landmark.kind === 'station') {
+      lm.quaternion.copy(frameQuaternion(samples, tp.index));
+    } else {
+      lm.rotation.y = Math.atan2(tp.tangent.x, tp.tangent.z);
+    }
     group.add(lm);
   }
-
-  // Background hills
-  const hillMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(theme.fog).multiplyScalar(0.72) });
-  const hillGeo = new THREE.ConeGeometry(1, 1, 6);
-  const hillCount = quality === 'low' ? 8 : 14;
-  const hills = new THREE.InstancedMesh(hillGeo, hillMat, hillCount);
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < hillCount; i++) {
-    const ang = (i / hillCount) * Math.PI * 2 + rng() * 0.25;
-    const rad = 260 + rng() * 90;
-    const h = 20 + rng() * 34;
-    const w = 45 + rng() * 55;
-    dummy.position.set(Math.cos(ang) * rad, h / 2 - 2, Math.sin(ang) * rad);
-    dummy.rotation.set(0, rng() * Math.PI, 0);
-    dummy.scale.set(w, h, w);
-    dummy.updateMatrix();
-    hills.setMatrixAt(i, dummy.matrix);
-  }
-  hills.instanceMatrix.needsUpdate = true;
-  group.add(hills);
-
-  // Roadside marker posts: regular near-field references that make speed readable.
-  const markerStep = quality === 'high' ? 8 : quality === 'medium' ? 11 : 17;
-  const markerSliceCount = Math.ceil(samples.count / markerStep);
-  const markerCount = markerSliceCount * 2;
-  const postGeo = new THREE.BoxGeometry(0.16, 1.05, 0.16);
-  const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  const posts = new THREE.InstancedMesh(postGeo, postMat, markerCount);
-  const markerA = new THREE.Color(theme.accent);
-  const markerB = new THREE.Color(0xf5f7ff);
-  let markerIndex = 0;
-  for (let m = 0; m < markerSliceCount; m++) {
-    const si = (m * markerStep) % samples.count;
-    const p = samples.points[si];
-    const nm = samples.normals[si];
-    for (const side of [-1, 1]) {
-      const lateral = side * (half + 1.25);
-      dummy.position.set(p.x + nm.x * lateral, 0.525, p.z + nm.z * lateral);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      posts.setMatrixAt(markerIndex, dummy.matrix);
-      posts.setColorAt(markerIndex, m % 2 === 0 ? markerA : markerB);
-      markerIndex++;
+  for (const branch of samples.branches ?? []) {
+    const def = track.branches?.find((b) => b.id === branch.id);
+    for (const landmark of def?.landmarks ?? []) {
+      const tp = pointAtBranchProgress(branch, landmark.progress, landmark.lateral ?? 0, landmark.height ?? 0);
+      const lm = buildLandmark(landmark.kind, theme, branch.halfWidth);
+      lm.position.set(tp.point.x, tp.point.y, tp.point.z);
+      if (landmark.kind === 'arch' || landmark.kind === 'ring' || landmark.kind === 'gate' || landmark.kind === 'station') {
+        lm.quaternion.copy(frameQuaternion(branch, tp.index));
+      } else {
+        lm.rotation.y = Math.atan2(tp.tangent.x, tp.tangent.z);
+      }
+      group.add(lm);
     }
   }
-  posts.instanceMatrix.needsUpdate = true;
-  if (posts.instanceColor) posts.instanceColor.needsUpdate = true;
-  posts.castShadow = quality === 'high';
-  group.add(posts);
 
-  // Scenery props
-  const step = quality === 'high' ? 8 : quality === 'medium' ? 13 : 22;
-  const props: { x: number; z: number; rot: number; scale: number }[] = [];
-  for (let i = 0; i < samples.count; i += step) {
-    for (const side of [-1, 1]) {
-      if (rng() < 0.4) continue;
-      const lateral = side * (half + 8 + rng() * 17);
+  // Checkpoint gates: visible in space (and reduced effects) so route gates stay readable.
+  if (isSpace) {
+    const gateRingMat = new THREE.MeshBasicMaterial({
+      color: theme.curbA,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+    });
+    const gateInnerMat = new THREE.MeshBasicMaterial({ color: theme.curbB, transparent: true, opacity: 0.7 });
+    for (let c = 0; c < track.checkpoints; c++) {
+      const progress = c / track.checkpoints;
+      const tp = pointAtProgress(samples, progress, 0);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(half + 1.7, 0.32, 8, 32), gateRingMat);
+      ring.position.set(tp.point.x, tp.point.y, tp.point.z);
+      ring.quaternion.copy(frameQuaternion(samples, tp.index));
+      group.add(ring);
+      const inner = new THREE.Mesh(new THREE.TorusGeometry(half + 1.05, 0.12, 6, 32), gateInnerMat);
+      inner.position.copy(ring.position);
+      inner.quaternion.copy(ring.quaternion);
+      group.add(inner);
+    }
+  }
+
+  // Supports make elevation and the overpass readable from a distance.
+  if (!isSpace) {
+    const supportSamples: { x: number; y: number; z: number; height: number }[] = [];
+    const supportStep = quality === 'low' ? 22 : quality === 'medium' ? 16 : 12;
+    for (let i = 0; i < samples.count; i += supportStep) {
       const p = samples.points[i];
+      if (p.y < 0.6) continue;
       const nm = samples.normals[i];
-      props.push({
-        x: p.x + nm.x * lateral + (rng() - 0.5) * 4,
-        z: p.z + nm.z * lateral + (rng() - 0.5) * 4,
-        rot: rng() * Math.PI * 2,
-        scale: 0.8 + rng() * 0.65,
+      for (const side of [-1, 1]) {
+        const lateral = side * half * 0.72;
+        const top = p.y - 0.12;
+        supportSamples.push({
+          x: p.x + nm.x * lateral,
+          z: p.z + nm.z * lateral,
+          y: -0.1,
+          height: Math.max(0.5, top + 0.1),
+        });
+      }
+    }
+    if (supportSamples.length > 0) {
+      const supGeo = new THREE.BoxGeometry(0.62, 1, 0.62);
+      const supMat = new THREE.MeshLambertMaterial({ color: 0x6f7486 });
+      const supports = new THREE.InstancedMesh(supGeo, supMat, supportSamples.length);
+      const supDummy = new THREE.Object3D();
+      supportSamples.forEach((s, idx) => {
+        supDummy.position.set(s.x, s.y + s.height / 2, s.z);
+        supDummy.rotation.set(0, 0, 0);
+        supDummy.scale.set(1, s.height, 1);
+        supDummy.updateMatrix();
+        supports.setMatrixAt(idx, supDummy.matrix);
       });
+      supports.instanceMatrix.needsUpdate = true;
+      supports.castShadow = quality === 'high';
+      group.add(supports);
+    }
+  }
+
+  const dummy = new THREE.Object3D();
+  if (!isSpace) {
+    // Background hills
+    const hillMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(theme.fog).multiplyScalar(0.72) });
+    const hillGeo = new THREE.ConeGeometry(1, 1, 6);
+    const hillCount = quality === 'low' ? 8 : 14;
+    const hills = new THREE.InstancedMesh(hillGeo, hillMat, hillCount);
+    for (let i = 0; i < hillCount; i++) {
+      const ang = (i / hillCount) * Math.PI * 2 + rng() * 0.25;
+      const rad = 260 + rng() * 90;
+      const h = 20 + rng() * 34;
+      const w = 45 + rng() * 55;
+      dummy.position.set(Math.cos(ang) * rad, h / 2 - 2, Math.sin(ang) * rad);
+      dummy.rotation.set(0, rng() * Math.PI, 0);
+      dummy.scale.set(w, h, w);
+      dummy.updateMatrix();
+      hills.setMatrixAt(i, dummy.matrix);
+    }
+    hills.instanceMatrix.needsUpdate = true;
+    group.add(hills);
+  }
+
+  // Roadside marker posts: regular near-field references that make speed readable.
+  if (!isSpace) {
+    const markerStep = quality === 'high' ? 8 : quality === 'medium' ? 11 : 17;
+    const markerSliceCount = Math.ceil(samples.count / markerStep);
+    const markerCount = markerSliceCount * 2;
+    const postGeo = new THREE.BoxGeometry(0.16, 1.05, 0.16);
+    const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const posts = new THREE.InstancedMesh(postGeo, postMat, markerCount);
+    const markerA = new THREE.Color(theme.accent);
+    const markerB = new THREE.Color(0xf5f7ff);
+    let markerIndex = 0;
+    for (let m = 0; m < markerSliceCount; m++) {
+      const si = (m * markerStep) % samples.count;
+      const p = samples.points[si];
+      const nm = samples.normals[si];
+      for (const side of [-1, 1]) {
+        const lateral = side * (half + 1.25);
+        dummy.position.set(p.x + nm.x * lateral, p.y + 0.525, p.z + nm.z * lateral);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        posts.setMatrixAt(markerIndex, dummy.matrix);
+        posts.setColorAt(markerIndex, m % 2 === 0 ? markerA : markerB);
+        markerIndex++;
+      }
+    }
+    posts.instanceMatrix.needsUpdate = true;
+    if (posts.instanceColor) posts.instanceColor.needsUpdate = true;
+    posts.castShadow = quality === 'high';
+    group.add(posts);
+  }
+
+  // Scenery props (ground tracks only)
+  const props: { x: number; z: number; rot: number; scale: number }[] = [];
+  if (!isSpace) {
+    const step = quality === 'high' ? 8 : quality === 'medium' ? 13 : 22;
+    for (let i = 0; i < samples.count; i += step) {
+      for (const side of [-1, 1]) {
+        if (rng() < 0.4) continue;
+        const lateral = side * (half + 8 + rng() * 17);
+        const p = samples.points[i];
+        const nm = samples.normals[i];
+        props.push({
+          x: p.x + nm.x * lateral + (rng() - 0.5) * 4,
+          z: p.z + nm.z * lateral + (rng() - 0.5) * 4,
+          rot: rng() * Math.PI * 2,
+          scale: 0.8 + rng() * 0.65,
+        });
+      }
     }
   }
   const propCount = props.length;
 
-  if (theme.scenery === 'trees') {
+  if (isSpace) {
+    // Space scenery is the starfield, planet and gates built above.
+  } else if (theme.scenery === 'trees') {
     const trunkGeo = new THREE.CylinderGeometry(0.26, 0.38, 2.6, 6);
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4a2b });
     const leafGeo = new THREE.ConeGeometry(1.65, 4.6, 7);

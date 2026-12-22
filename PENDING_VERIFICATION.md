@@ -1,232 +1,126 @@
 # Pending Verification & Known Limitations
 
-## Status: Code-Complete, Verification Pending
+## Status: Code-complete; automated checks pass; visual and human verification pending
 
-Last Updated: 2026-12-22
+Last updated: 2026-12-22
 
----
-
-## ✅ Completed Implementation
-
-### New Tracks
-Both tracks are **fully implemented** in code and pass TypeScript compilation:
-
-1. **Skybridge Circuit** (`id: 'skybridge'`)
-   - Figure-eight layout with elevated skybridge overpass
-   - 3 laps, 12 checkpoints, medium difficulty
-   - Features: chicane, underpass, 10 item boxes, 3 boost pads, 2 hazards
-   - Target lap time: 31 seconds
-   - File: [src/track/tracks.ts:456-531](F:\AI-slop\slop-kart\src\track\tracks.ts)
-
-2. **Orbital Overlap** (`id: 'orbital'`)
-   - Space-themed low-gravity circuit with corkscrew
-   - 3 laps, 12 checkpoints, hard difficulty
-   - Features: orbital ring, corkscrew, split gate visual, debris slalom, 13 item boxes, 6 boost pads
-   - Target lap time: 41 seconds
-   - Special: Space mode with custom physics (drag: 0.16, attraction: 0.7)
-   - File: [src/track/tracks.ts:532-690](F:\AI-slop\slop-kart\src\track\tracks.ts)
-
-### Code Quality
-- ✅ All 23 unit tests passing (physics, race, track, storage)
-- ✅ TypeScript compilation successful
-- ✅ Build succeeds without errors
-- ✅ Steering bug fixed (commit `10bd9c8`)
+This document tracks verification that could not be completed in the implementation environment. For the measured baseline, see [docs/LEVEL_DESIGN_BASELINE.md](docs/LEVEL_DESIGN_BASELINE.md).
 
 ---
 
-## ⏳ Pending Verification
+## Completed and verified
 
-### 1. Browser Visual Smoke Testing
+### New tracks
 
-**Status**: BLOCKED
+1. **Skybridge Circuit** (`id: 'skybridge'`) — [src/track/tracks.ts](src/track/tracks.ts)
+   - Elevated figure-eight with a skybridge overpass and a return crossing beneath it.
+   - 3 laps, 12 checkpoints, medium difficulty, target lap 31 s.
+   - 10 item boxes, 3 boost pads, 2 hazards, 4 landmarks.
+   - 876 m long, 14.5 m wide, 6 major corners, tightest radius 18.5 m, 5 passing zones.
+   - 2 crossing regions, 8 m skybridge, 7.6 m minimum layer clearance, maximum frame twist 0.02 rad/sample.
 
-**Issue**: Browser control authentication was blocked. Local listener owner could not be verified.
+2. **Orbital Overlap** (`id: 'orbital'`) — [src/track/tracks.ts](src/track/tracks.ts)
+   - Guided low-gravity space circuit with a ring climb, overpass, corkscrew banking, split route, debris slalom, boost corridor, recovery loop and station finish.
+   - 3 laps, 12 checkpoints, hard difficulty, target lap 41 s.
+   - Main lane: 14 item boxes, 5 boost pads, 3 hazards, 8 landmarks. High branch: 1 boost pad, 2 gate landmarks.
+   - 1209 m long, 18 m wide, 4 major corners, tightest radius 23.9 m, 4 passing zones, 22 m elevation range.
+   - **True split route**: `split-high` branch (91 m, 11 m wide, min radius 18.6 m) departs at progress 0.425, rises +7 m and shifts 15 m laterally, has its own sampled centerline/progress mapping/boost pad, and merges at 0.49 before checkpoint 6. The wider main low lane carries two item boxes. AI karts choose between the lanes; the minimap draws both.
+   - Space mode: 3D velocity, thrust, brake assist, lateral air-brake, bounded yaw, guided pitch/roll, route attraction, recovery radius.
 
-**Impact**: Cannot perform interactive visual testing of:
-- Skybridge Circuit gameplay
-- Orbital Overlap gameplay
-- Track rendering correctness
-- Space mode physics behavior
-- Split gate visual appearance
+### Automated verification (2026-12-22)
 
-**Affected Tracks**:
-- ❌ Skybridge Circuit - unverified
-- ❌ Orbital Overlap - unverified
+- `npm test` → **84 tests passed** across 11 files, including `tests/overpass.test.ts`, `tests/space.test.ts` and `tests/branch.test.ts`.
+- `npm run build` → TypeScript check and Vite production build pass.
+- `npm run track:report` → **Issues: none** on all five tracks (geometry, placements, layer clearance, frame twist, branch radius/anchors/placements).
+- `npm run sim:check` → **25 simulations, 0 failures**: every track × every archetype on Normal plus Easy/Hard with the balanced kart. All AI finish; 0 respawns; archetype best-lap spread 1.02x–1.14x.
 
-**Original Tracks** (assumed verified in earlier sessions):
-- ✅ Sunburst Speedway
-- ✅ Clover Bend
-- ✅ Neon Ring
+### Environment note
 
-### 2. Screenshots Documentation
-
-**Status**: OUTDATED
-
-**Current State**: `docs/screenshots/` contains 7 screenshots for the original 3 tracks:
-```
-docs/screenshots/
-├── boost.png       (original tracks)
-├── item.png        (original tracks)
-├── menu.png        (original tracks)
-├── mobile.png      (original tracks)
-├── neon.png        (Neon Ring)
-├── race.png        (original tracks)
-└── results.png     (original tracks)
-```
-
-**Missing Screenshots**:
-- ❌ Skybridge Circuit - track showcase
-- ❌ Skybridge Circuit - gameplay
-- ❌ Orbital Overlap - track showcase
-- ❌ Orbital Overlap - gameplay
-- ❌ Orbital Overlap - space mode visuals
-- ❌ Orbital Overlap - corkscrew section
-- ❌ Orbital Overlap - split gate appearance
-
-**Recommendation**: Update screenshot gallery after browser testing is resolved.
-
-### 3. Human Playtesting
-
-**Status**: NOT CONDUCTED
-
-**Pending Tests**:
-- [ ] Three-lap playthrough of Skybridge Circuit
-- [ ] Three-lap playthrough of Orbital Overlap
-- [ ] Learning curve assessment (can players complete 3 laps on first try?)
-- [ ] Difficulty rating verification
-- [ ] Space mode usability testing
-- [ ] Split gate visual clarity
-- [ ] Item placement effectiveness
-- [ ] Boost pad positioning
-- [ ] Hazard difficulty appropriateness
-
-**Target Lap Times** (from design specs, unverified):
-- Skybridge Circuit: 31 seconds
-- Orbital Overlap: 41 seconds
+The test runner needs Linux optional binaries under WSL (or Windows optional binaries under Node on Windows). Both sets are currently present in `node_modules`; `package-lock.json` is unchanged.
 
 ---
 
-## 🚧 Known Limitations
+## Pending verification
 
-### Full Split-Route Graph Branching
+### 1. Browser visual smoke testing — BLOCKED
 
-**Status**: NOT IMPLEMENTED
+**Blocked by:** `Browser control authentication was blocked because the local listener owner could not be verified.` A headless Edge attempt launched from WSL also produced no output, so rendered visuals still need a human browser check.
 
-**Current Implementation**:
-The split gate on Orbital Overlap (progress: 0.465) is **cosmetic only**:
-```typescript
-landmarks: [
-  { progress: 0.465, kind: 'gate', lateral: -4.5, height: -3.2 },
-  { progress: 0.465, kind: 'gate', lateral: 4, height: 3.2 },
-]
+**Not yet visually verified:**
+- Skybridge Circuit: road/frame rendering on the climb, skybridge and underpass, support pillars, layer colors, hazard bands and landmarks.
+- Orbital Overlap: space backdrop, checkpoint gate rings, corkscrew banking/roll, the split branch road geometry and merge, branch boost pad, debris slalom, boost corridor, recovery visuals.
+- Space camera comfort and gate readability in Reduced effects mode.
+- Minimap section colors and branch line on both new tracks.
+
+**Original tracks** were visually checked in earlier sessions; their new hills and banking are covered by geometry/simulation tests but not by a fresh browser pass.
+
+### 2. Screenshots — OUTDATED
+
+`docs/screenshots/` still shows the original three tracks (menu, race, boost, item, neon, results, mobile). Missing:
+
+- Skybridge Circuit showcase and gameplay
+- Orbital Overlap showcase, space-mode visuals, corkscrew, split branch
+- Updated menu showing all five tracks
+
+Recommendation: capture after visual verification is unblocked.
+
+### 3. Human playtesting — NOT CONDUCTED
+
+Pending checks:
+- Three-lap playthrough of Skybridge Circuit and Orbital Overlap.
+- Learning-curve assessment over three laps.
+- Difficulty-rating confirmation (Skybridge medium, Orbital hard).
+- Space-mode usability: thrust/brake/air-brake feel, pitch/roll comfort, recovery clarity.
+- Split-route clarity: can players identify and intentionally choose the high boost lane vs low item lane?
+- Hazard fairness and boost-pad placement on the new tracks.
+- Target lap times: 31 s (Skybridge) and 41 s (Orbital); headless AI best laps are about 28.7–35.4 s and 37.6–45.4 s across archetypes/difficulties.
+
+---
+
+## Known limitations
+
+### Branching scope
+
+Implemented: authored branch routes with split/merge progress anchors, per-branch sampled centerline, 3D nearest-route selection, route-matched pickups/hazards/traps, AI lane preference, minimap branch path, and branch validation.
+
+Not implemented:
+- Multiple/concurrent branches or branching graphs beyond a single authored split/merge pair per branch.
+- A route editor/visual tool for authoring branches.
+- Split-route checkpoint gates inside a branch (branches must sit between main checkpoints).
+
+Current branch: one `split-high` route on Orbital Overlap. Section `next`/`previous` links remain a single closed-route partition; branches are stored separately in `TrackDefinition.branches`.
+
+### Other
+
+- Screenshots predate the 3D tracks and split branch.
+- No true six-degree-of-freedom flight mode; the research recommended guided low gravity first.
+- The space level's "recovery loop" is the tested checkpoint-recovery behavior, not a separate catch loop road.
+
+---
+
+## How to verify manually
+
+```powershell
+cd F:\AI-slop\slop-kart
+npm test
+npm run build
+npm run track:report
+npm run sim:check
+npm run dev
 ```
 
-**What This Means**:
-- Two gate landmarks render at the same progress point
-- Players see two openings visually
-- **No route branching logic exists** - both gates lead to the same track path
-- The route continues as a single path after the gates
-- This is a visual choice indicator on one route, not true graph branching
-
-**True Split-Route Would Require**:
-1. Graph-based track representation (not single centerline array)
-2. Branch/merge node system
-3. Separate route validation per branch
-4. Progress calculation across multiple paths
-5. Collision detection for split sections
-6. AI navigation across branches
-7. Position calculation with parallel routes
-
-**Design Intent**: 
-The current implementation is a **two-opening choice on one route**, which provides visual variety without the complexity of true multi-path routing.
-
-**Future Enhancement**: 
-Full split-route graph branching could be implemented in a future version if the complexity is warranted by gameplay benefits.
+Then open the printed URL and check the items under "Pending verification" above.
 
 ---
 
-## 🔧 Resolution Blockers
+## Related files
 
-### Browser Authentication Issue
-**Problem**: "Browser control authentication was blocked because the local listener owner could not be verified."
-
-**Affects**:
-- Visual smoke testing
-- Screenshot capture
-- Interactive playtesting
-- Split gate visual verification
-
-**Workaround Options**:
-1. Manual browser testing by running `npm run dev` and testing locally
-2. Automated screenshot capture via headless browser (if permissions allow)
-3. Build and deploy to GitHub Pages for external testing
-
-**Current GitHub Pages**: 
-The project has GitHub Pages deployment configured. Consider testing deployed version at the hosted URL.
-
----
-
-## 📋 Recommended Next Steps
-
-1. **Resolve Browser Auth** - Fix local listener verification to enable testing tools
-2. **Manual Playtesting** - Test both new tracks via `npm run dev` in browser
-3. **Screenshot Gallery** - Capture and add screenshots for Skybridge and Orbital
-4. **Lap Time Validation** - Verify target lap times are achievable
-5. **Difficulty Assessment** - Confirm medium/hard difficulty ratings are accurate
-6. **Space Mode Testing** - Validate low-gravity physics feel appropriate
-7. **Documentation Update** - Mark tracks as verified once testing is complete
-
----
-
-## 📝 Notes
-
-- Both tracks are production-ready from a code perspective
-- All existing tests pass, build succeeds
-- Verification is primarily about gameplay experience and visual quality
-- Split-route limitation is a known design constraint, not a bug
-- Screenshots are documentation enhancement, not blocking issues
-
----
-
-## 🔗 Related Files
-
-- Track Definitions: [src/track/tracks.ts](F:\AI-slop\slop-kart\src\track\tracks.ts)
-- Track Builder: [src/rendering/trackBuilder.ts](F:\AI-slop\slop-kart\src\rendering\trackBuilder.ts)
-- Physics Engine: [src/game/physics.ts](F:\AI-slop\slop-kart\src\game\physics.ts)
-- Race Logic: [src/game/race.ts](F:\AI-slop\slop-kart\src\game\race.ts)
-- Screenshots: [docs/screenshots/](F:\AI-slop\slop-kart\docs\screenshots)
-
----
-
-## ✅ Verification Checklist
-
-When browser testing becomes available, verify:
-
-### Skybridge Circuit
-- [ ] Track loads without errors
-- [ ] Skybridge elevation renders correctly
-- [ ] Underpass section works properly
-- [ ] Chicane navigation feels right
-- [ ] Item boxes are accessible
-- [ ] Boost pads positioned well
-- [ ] Hazards are fair but challenging
-- [ ] 3 laps completable by average player
-- [ ] Target lap time (31s) is reasonable
-
-### Orbital Overlap
-- [ ] Track loads without errors
-- [ ] Space mode activates correctly
-- [ ] Low-gravity physics feel appropriate
-- [ ] Corkscrew section is drivable
-- [ ] Split gates render visually clear
-- [ ] Both gate openings are navigable
-- [ ] Debris slalom is challenging but fair
-- [ ] Boost corridor works as intended
-- [ ] Recovery attraction prevents floating away
-- [ ] 3 laps completable with practice
-- [ ] Target lap time (41s) is reasonable
-- [ ] Hard difficulty rating is accurate
-
----
-
-**Document Status**: Active tracking document for pending verification work.
+- Track definitions: [src/track/tracks.ts](src/track/tracks.ts)
+- 3D centerline/sections/branches: [src/track/centerline.ts](src/track/centerline.ts)
+- Track builder: [src/rendering/trackBuilder.ts](src/rendering/trackBuilder.ts)
+- Physics: [src/game/physics.ts](src/game/physics.ts)
+- Race logic: [src/game/race.ts](src/game/race.ts)
+- AI: [src/game/ai.ts](src/game/ai.ts)
+- Metrics validation: [src/track/metrics.ts](src/track/metrics.ts)
+- Baseline: [docs/LEVEL_DESIGN_BASELINE.md](docs/LEVEL_DESIGN_BASELINE.md)
+- Screenshots: [docs/screenshots/](docs/screenshots/)

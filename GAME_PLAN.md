@@ -1,5 +1,7 @@
 # Browser Kart-Racing Game Plan
 
+> For the current track redesign and level-design implementation roadmap, see [LEVEL_DESIGN_PLAN.md](LEVEL_DESIGN_PLAN.md), based on [RACING_LEVEL_DESIGN_RESEARCH.md](RACING_LEVEL_DESIGN_RESEARCH.md).
+
 ## Overview
 
 Build an original browser kart-racing game inspired by arcade kart racers. The game should focus on responsive driving, short replayable races, colorful tracks, and accessible controls. Use original or openly licensed assets and branding.
@@ -98,3 +100,5 @@ Build an original browser kart-racing game inspired by arcade kart racers. The g
 6. Menus and content
 7. Mobile support and polish
 8. Deployment
+
+> The 3D route architecture, overpass, and guided low-gravity space level from [3D_OVERLAP_SPACE_LEVEL_RESEARCH.md](3D_OVERLAP_SPACE_LEVEL_RESEARCH.md) are implemented in the current build; see [README.md](README.md) for the track list and controls.

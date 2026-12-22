@@ -2,6 +2,7 @@ import type { RaceKart, RaceState } from './race';
 import type { KartInput } from './physics';
 import { clamp, normalizeAngle } from './math';
 import { hazardLateralAt } from '../track/hazards';
+import { pointAtBranchProgress } from '../track/centerline';
 
 export interface AIOutput {
   input: KartInput;
@@ -11,9 +12,16 @@ export interface AIOutput {
 
 export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOutput {
   const samples = race.samples;
-  const count = samples.count;
-  const spacing = samples.spacing;
+  const route = kart.branchId
+    ? (samples.branches?.find((b) => b.id === kart.branchId) ?? samples)
+    : samples;
+  const count = route.count;
+  const spacing = route.spacing;
   const speed = Math.abs(kart.speed);
+  const nextIndex = (from: number, dist: number): number => {
+    const raw = from + Math.round(dist / spacing);
+    return route.closed ? ((raw % count) + count) % count : Math.max(0, Math.min(count - 1, raw));
+  };
 
   // Kart avoidance: nudge the target line and ease off when another kart is directly ahead.
   let desiredLineOffset = kart.aiLineOffset;
@@ -32,40 +40,68 @@ export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOu
     const side = dx * rightX + dz * rightZ;
     if (Math.abs(side) > 2.7) continue;
     const passSign = Math.abs(side) > 0.3 ? -Math.sign(side) : kart.id % 2 === 0 ? -1 : 1;
-    desiredLineOffset = clamp(kart.aiLineOffset + passSign * 2.2, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
+    desiredLineOffset = clamp(kart.aiLineOffset + passSign * 2.2, -route.halfWidth * 0.55, route.halfWidth * 0.55);
     speedCap = Math.min(speedCap, Math.max(9, Math.abs(other.speed) + 2.0));
   }
 
   // Sweeper avoidance: predict where the hazard will be when we arrive and pick the free side.
   for (const h of race.hazards) {
+    if ((h.branchId ?? null) !== (kart.branchId ?? null)) continue;
     const aheadMeters = ((h.def.progress - kart.progress + 1) % 1) * samples.length;
     if (aheadMeters <= 0 || aheadMeters > 24 + speed * 0.5) continue;
+    if (Math.abs(h.y - kart.y) > h.radius + 2.4) continue;
     const eta = aheadMeters / Math.max(8, speed);
     const futureLateral = hazardLateralAt(h.def, race.time + eta);
     const clearance = h.radius + 2.45;
     if (Math.abs(desiredLineOffset - futureLateral) < clearance) {
       const side = futureLateral >= 0 ? -1 : 1;
-      desiredLineOffset = clamp(futureLateral + side * clearance, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
+      desiredLineOffset = clamp(futureLateral + side * clearance, -route.halfWidth * 0.55, route.halfWidth * 0.55);
     }
   }
 
   const lookaheadDist = 11 + speed * 0.75;
-  const lookIndex = (kart.nearestIndex + Math.round(lookaheadDist / spacing)) % count;
-  const p = samples.points[lookIndex];
-  const n = samples.normals[lookIndex];
-  const offset = clamp(desiredLineOffset, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
-  const tx = p.x + n.x * offset;
-  const tz = p.z + n.z * offset;
+  const lookIndex = nextIndex(kart.nearestIndex, lookaheadDist);
+  const p = route.points[lookIndex];
+  const n = route.normals[lookIndex];
+  let lineOffset = desiredLineOffset;
+  if (!kart.branchId && !kart.aiHighRoute && samples.branches && samples.branches.length > 0) {
+    // Karts that prefer the low route stay on the main side of the split.
+    const branch = samples.branches[0];
+    const span = branch.endProgress - branch.startProgress;
+    const rel = (((kart.progress - branch.startProgress) + 1.5) % 1) - 0.5;
+    if (span > 1e-6 && rel >= -0.03 && rel <= span * 0.85) {
+      lineOffset = Math.min(desiredLineOffset, -route.halfWidth * 0.42);
+    }
+  }
+  const offset = clamp(lineOffset, -route.halfWidth * 0.55, route.halfWidth * 0.55);
+  let tx = p.x + n.x * offset;
+  let tz = p.z + n.z * offset;
+
+  // Prefer the high branch: steer toward its split path before route selection flips.
+  if (!kart.branchId && kart.aiHighRoute && samples.branches && samples.branches.length > 0) {
+    const branch = samples.branches[0];
+    const span = branch.endProgress - branch.startProgress;
+    const rel = (((kart.progress - branch.startProgress) + 1.5) % 1) - 0.5;
+    if (span > 1e-6 && rel >= -0.03 && rel <= span * 0.7) {
+      const mainLook = kart.progress + lookaheadDist / samples.length;
+      const targetProgress = Math.max(branch.startProgress + span * 0.04, Math.min(branch.endProgress - 0.001, mainLook));
+      const branchOffset = clamp(desiredLineOffset, -branch.halfWidth * 0.3, branch.halfWidth * 0.3);
+      const bp = pointAtBranchProgress(branch, targetProgress, branchOffset, 0);
+      tx = bp.point.x;
+      tz = bp.point.z;
+    }
+  }
+
   const desired = Math.atan2(tx - kart.x, tz - kart.z);
   const diff = normalizeAngle(desired - kart.heading);
   const steer = clamp(-diff * 2.4, -1, 1);
 
-  const baseHeading = Math.atan2(samples.tangents[kart.nearestIndex].x, samples.tangents[kart.nearestIndex].z);
+  const baseHeading = Math.atan2(route.tangents[kart.nearestIndex].x, route.tangents[kart.nearestIndex].z);
   let maxCurvature = 0;
   for (const baseDist of [8, 15, 24, 36]) {
     const look = baseDist + speed * 0.35;
-    const idx = (kart.nearestIndex + Math.round(look / spacing)) % count;
-    const t = samples.tangents[idx];
+    const idx = nextIndex(kart.nearestIndex, look);
+    const t = route.tangents[idx];
     const ang = Math.abs(normalizeAngle(Math.atan2(t.x, t.z) - baseHeading));
     if (ang > 0.12) {
       const curvature = ang / look;

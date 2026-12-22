@@ -46,7 +46,7 @@ export class Game {
   private particles: ParticlePool | null = null;
   private speedStreaks: SpeedStreaks | null = null;
   private speedFeel: SpeedFeelState = createSpeedFeelState();
-  private previewBounds = { cx: 0, cz: 0, radius: 160 };
+  private previewBounds = { cx: 0, cy: 2, cz: 0, radius: 160 };
   private accumulator = 0;
   private lastFrame = performance.now();
   private elapsed = 0;
@@ -215,8 +215,9 @@ export class Game {
     const b = samples.bounds;
     const cx = (b.minX + b.maxX) / 2;
     const cz = (b.minZ + b.maxZ) / 2;
+    const cy = Math.max(2, (b.minY + b.maxY) * 0.35);
     const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
-    this.previewBounds = { cx, cz, radius: span * 0.8 + 28 };
+    this.previewBounds = { cx, cy, cz, radius: span * 0.8 + 28 };
     this.ui.setBestTime(this.getBestMs(), this.settings.difficulty);
   }
 
@@ -235,30 +236,33 @@ export class Game {
 
     const scene = new THREE.Scene();
     const theme = track.theme;
+    const samples = getTrackSamples(track);
+    const isSpace = track.mode === 'space';
     scene.background = new THREE.Color(theme.sky);
-    scene.fog = new THREE.Fog(theme.fog, 150, 430);
-    const hemi = new THREE.HemisphereLight(theme.hemisphere, theme.ground, theme.scenery === 'neon' ? 1.15 : 0.95);
+    scene.fog = isSpace ? new THREE.Fog(theme.fog, 320, 900) : new THREE.Fog(theme.fog, 150, 430);
+    const hemi = new THREE.HemisphereLight(theme.hemisphere, theme.ground, theme.scenery === 'neon' || isSpace ? 1.15 : 0.95);
     scene.add(hemi);
-    const dir = new THREE.DirectionalLight(theme.sun, theme.scenery === 'neon' ? 1.0 : 1.35);
+    const dir = new THREE.DirectionalLight(theme.sun, theme.scenery === 'neon' || isSpace ? 1.0 : 1.35);
     dir.position.set(70, 130, 45);
-    const shadows = this.settings.quality !== 'low';
+    const shadows = this.settings.quality !== 'low' && !isSpace;
     dir.castShadow = shadows;
     if (shadows) {
       const size = this.settings.quality === 'high' ? 2048 : 1024;
       dir.shadow.mapSize.set(size, size);
       const cam = dir.shadow.camera as THREE.OrthographicCamera;
-      cam.left = -150;
-      cam.right = 150;
-      cam.top = 150;
-      cam.bottom = -150;
+      const b = samples.bounds;
+      const extent = Math.max(150, Math.max(b.maxX - b.minX, b.maxZ - b.minZ) * 0.62);
+      cam.left = -extent;
+      cam.right = extent;
+      cam.top = extent;
+      cam.bottom = -extent;
       cam.near = 10;
-      cam.far = 400;
+      cam.far = 620;
       dir.shadow.bias = -0.0006;
       cam.updateProjectionMatrix();
     }
     scene.add(dir);
     scene.add(dir.target);
-    const samples = getTrackSamples(track);
     const visuals = buildTrackVisuals(track, samples, this.settings.quality, this.settings.reducedEffects);
     this.trackVisuals = visuals;
     scene.add(visuals.group);
@@ -321,8 +325,9 @@ export class Game {
       model.shield.castShadow = false;
       model.flame.castShadow = false;
       model.contactShadow.castShadow = false;
-      model.group.position.set(k.x, 0, k.z);
-      model.group.rotation.y = k.heading;
+      model.group.rotation.order = 'YXZ';
+      model.group.position.set(k.x, k.y, k.z);
+      model.group.rotation.set(-k.pitch, k.heading, k.roll);
       this.scene.add(model.group);
       this.kartModels.set(k.id, model);
       this.prevHeadings.set(k.id, k.heading);
@@ -541,10 +546,10 @@ export class Game {
     this.camera.updateProjectionMatrix();
     this.camera.position.set(
       tb.cx + Math.cos(ang) * tb.radius,
-      58 + Math.sin(this.elapsed * 0.12) * 8,
+      58 + tb.cy + Math.sin(this.elapsed * 0.12) * 8,
       tb.cz + Math.sin(ang) * tb.radius,
     );
-    this.camera.lookAt(tb.cx, 2, tb.cz);
+    this.camera.lookAt(tb.cx, tb.cy, tb.cz);
     this.animateTrackVisuals(dt, null);
     this.particles?.update(dt);
     this.speedStreaks?.update(this.camera, false, 0, 0, dt);
@@ -631,7 +636,7 @@ export class Game {
                 for (let n = 0; n < 5; n++) {
                   this.particles.spawn(
                     e.x + (Math.random() - 0.5) * 0.8,
-                    0.45 + Math.random() * 0.5,
+                    (e.y ?? player.y) + 0.45 + Math.random() * 0.5,
                     e.z + (Math.random() - 0.5) * 0.8,
                     (Math.random() - 0.5) * 3.2,
                     0.5 + Math.random() * 1.4,
@@ -686,7 +691,7 @@ export class Game {
     for (const k of race.karts) {
       const model = this.kartModels.get(k.id);
       if (!model) continue;
-      model.group.position.set(k.x, 0, k.z);
+      model.group.position.set(k.x, k.y, k.z);
       const prev = this.prevHeadings.get(k.id) ?? k.heading;
       const dh = normalizeAngle(k.heading - prev);
       this.prevHeadings.set(k.id, k.heading);
@@ -700,7 +705,9 @@ export class Game {
         yaw += (k.driftDir || 0) * 0.2;
       }
       const wobble = k.wobbleTimer > 0 ? Math.sin(this.elapsed * 46) * k.wobbleTimer * 0.9 : 0;
+      model.group.rotation.x = -k.pitch;
       model.group.rotation.y = yaw + (k.wobbleTimer > 0 ? Math.sin(this.elapsed * 40) * k.wobbleTimer * 0.3 : 0);
+      model.group.rotation.z = k.roll;
       model.body.rotation.z = -steerVisual * 0.1 * Math.min(1, Math.abs(k.speed) / 18) + wobble;
       model.body.rotation.x = k.boostTimer > 0 ? -0.035 : 0;
       model.frontLeft.rotation.y = steerVisual * 0.48;
@@ -725,17 +732,20 @@ export class Game {
 
   private updateCamera(race: RaceState, dt: number, immediate: boolean): void {
     const k = race.player;
-    const fx = Math.sin(k.heading);
-    const fz = Math.cos(k.heading);
+    const cosP = Math.cos(k.pitch);
+    const fx = Math.sin(k.heading) * cosP;
+    const fy = Math.sin(k.pitch);
+    const fz = Math.cos(k.heading) * cosP;
     const reduced = this.settings.reducedEffects;
+    const space = race.track.mode === 'space';
     const speedRatio = immediate
       ? Math.min(1, Math.abs(k.speed) / k.stats.maxSpeed)
       : this.speedFeel.smoothSpeedRatio;
     const boostStrength = immediate ? (k.boostTimer > 0 ? 1 : 0) : this.speedFeel.boostStrength;
     const dist = cameraDistance(speedRatio, boostStrength, reduced);
-    const height = 4.0 + (reduced ? 0.2 : 0.45) * speedRatio + (reduced ? 0.1 : 0.3) * boostStrength;
+    const height = 4.0 + (reduced ? 0.2 : 0.45) * speedRatio + (reduced ? 0.1 : 0.3) * boostStrength + (space ? 2.2 : 0);
     let desiredX = k.x - fx * dist;
-    let desiredY = height;
+    let desiredY = k.y + height - fy * dist;
     let desiredZ = k.z - fz * dist;
     if (!reduced && this.shake > 0) {
       desiredX += (Math.random() - 0.5) * this.shake * 1.2;
@@ -744,7 +754,7 @@ export class Game {
     }
     const lookAhead = cameraLookAhead(k.speed, speedRatio, reduced);
     const lookX = k.x + fx * lookAhead;
-    const lookY = 1.15;
+    const lookY = k.y + 1.15 + fy * lookAhead + (space ? 0.8 : 0);
     const lookZ = k.z + fz * lookAhead;
     const targetFov = speedFov(speedRatio, boostStrength, reduced) + (reduced ? 0 : this.speedFeel.boostIgnition * 2.2);
 
@@ -780,7 +790,8 @@ export class Game {
       if (!active) continue;
       mesh.rotation.y += dt * 1.8;
       mesh.rotation.x = Math.sin(this.elapsed * 1.3 + i) * 0.25;
-      mesh.position.y = 1.35 + Math.sin(this.elapsed * 2.4 + i * 1.7) * 0.18;
+      const baseY = (mesh.userData.baseY as number | undefined) ?? 1.35;
+      mesh.position.y = baseY + Math.sin(this.elapsed * 2.4 + i * 1.7) * 0.18;
     }
     for (let i = 0; i < tv.padMeshes.length; i++) {
       const s = 1 + Math.sin(this.elapsed * 5 + i) * 0.035;
@@ -791,6 +802,7 @@ export class Game {
       const hazard = race?.hazards[i];
       if (hazard) {
         mesh.position.x = hazard.x;
+        mesh.position.y = hazard.y;
         mesh.position.z = hazard.z;
       }
       mesh.rotation.y += dt * 1.6;
@@ -819,7 +831,7 @@ export class Game {
           const oz = k.z - fz * 1.25 + rz * side * 0.9;
           pool.spawn(
             ox,
-            0.25,
+            k.y + 0.25,
             oz,
             (Math.random() - 0.5) * 1.6,
             0.7 + Math.random() * 0.8,
@@ -832,7 +844,7 @@ export class Game {
       if (k.boostTimer > 0) {
         pool.spawn(
           k.x - fx * 1.95,
-          0.9,
+          k.y + 0.9,
           k.z - fz * 1.95,
           -fx * 2 + (Math.random() - 0.5),
           0.4 + Math.random() * 0.8,
@@ -843,7 +855,7 @@ export class Game {
       } else if (k.offroad && Math.abs(k.speed) > 7) {
         pool.spawn(
           k.x - fx * 1.3,
-          0.15,
+          k.y + 0.15,
           k.z - fz * 1.3,
           (Math.random() - 0.5) * 2,
           0.5 + Math.random(),
