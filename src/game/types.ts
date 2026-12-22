@@ -35,6 +35,37 @@ export interface PadDef {
   lateral: number;
 }
 
+/** A telegraphed sweeper that crosses the road on a fixed cycle. */
+export interface HazardDef {
+  progress: number;
+  /** Center of the lateral sweep; defaults to 0. */
+  lateral?: number;
+  /** Half-range of the lateral sweep in meters. */
+  amplitude: number;
+  /** Seconds for one full back-and-forth cycle. */
+  period: number;
+  /** Cycle offset in 0..1. */
+  phase?: number;
+  radius?: number;
+}
+
+export type LandmarkKind = 'arch' | 'windmill' | 'tower' | 'ring' | 'beacon';
+
+export interface LandmarkDef {
+  progress: number;
+  lateral?: number;
+  kind: LandmarkKind;
+}
+
+export interface TrackDesignMeta {
+  /** One-sentence driving identity used to keep layout and tuning aligned. */
+  identity: string;
+  /** Ordered section rhythm, one short phrase per beat. */
+  rhythm: string[];
+  targetLapSeconds: number;
+  passingZoneCount: number;
+}
+
 export interface TrackDefinition {
   id: string;
   name: string;
@@ -47,6 +78,9 @@ export interface TrackDefinition {
   theme: TrackTheme;
   itemBoxes: PadDef[];
   boostPads: PadDef[];
+  hazards: HazardDef[];
+  landmarks: LandmarkDef[];
+  design: TrackDesignMeta;
 }
 
 export interface TrackSamples {

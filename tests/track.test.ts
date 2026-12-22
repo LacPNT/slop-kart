@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { TRACKS } from '../src/track/tracks';
 import { buildCenterline, nearestOnTrack, pointAtProgress } from '../src/track/centerline';
+import { analyzeTrack } from '../src/track/metrics';
+import { hazardPointAt } from '../src/track/hazards';
 import { wrap01 } from '../src/game/math';
 
 describe('track geometry', () => {
@@ -50,5 +52,44 @@ describe('track geometry', () => {
         expect(Math.abs(wrap01(near.progress - progress + 0.5) - 0.5)).toBeLessThan(0.01);
       }
     });
+
+    it(track.name + ' passes design validation', () => {
+      const analysis = analyzeTrack(track);
+      expect(analysis.issues).toEqual([]);
+      expect(analysis.majorCornerCount).toBeGreaterThanOrEqual(5);
+      expect(analysis.passingZoneCount).toBeGreaterThanOrEqual(2);
+      expect(analysis.passingZoneCount).toBe(track.design.passingZoneCount);
+      expect(analysis.minLaneSeparation).toBeGreaterThan(track.width * 1.3);
+      expect(track.landmarks.length).toBeGreaterThanOrEqual(2);
+      expect(track.hazards.length).toBeGreaterThanOrEqual(1);
+      for (const h of track.hazards) {
+        expect(Math.abs(h.lateral ?? 0) + h.amplitude + (h.radius ?? 1.5)).toBeLessThanOrEqual(track.width / 2);
+        expect(h.period).toBeGreaterThan(1.5);
+      }
+      for (const l of track.landmarks) {
+        expect(l.progress).toBeGreaterThanOrEqual(0);
+        expect(l.progress).toBeLessThan(1);
+      }
+    });
+
+    it(track.name + ' hazards stay inside the road through their sweep', () => {
+      const s = buildCenterline(track.points, track.width);
+      for (const h of track.hazards) {
+        for (const frac of [0, 0.17, 0.33, 0.5, 0.67, 0.83]) {
+          const hp = hazardPointAt(s, h, frac * h.period);
+          expect(Math.abs(hp.lateral)).toBeLessThanOrEqual(s.halfWidth - hp.radius + 1e-6);
+        }
+      }
+    });
   }
+
+  it('difficulty roles form a measurable progression', () => {
+    const [easy, medium, hard] = TRACKS.map((t) => analyzeTrack(t));
+    expect(easy.fullThrottleRatio).toBeGreaterThan(medium.fullThrottleRatio);
+    expect(medium.fullThrottleRatio).toBeGreaterThan(hard.fullThrottleRatio);
+    expect(easy.minRadius).toBeGreaterThan(medium.minRadius);
+    expect(hard.majorCornerCount).toBeGreaterThan(easy.majorCornerCount);
+    expect(hard.width).toBeLessThan(medium.width);
+    expect(medium.width).toBeLessThan(easy.width);
+  });
 });

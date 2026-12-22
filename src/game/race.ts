@@ -1,5 +1,6 @@
-import type { DifficultyKey, KartStats, SurfaceKind, TrackDefinition, TrackSamples, Vec2 } from './types';
+import type { DifficultyKey, HazardDef, KartStats, SurfaceKind, TrackDefinition, TrackSamples, Vec2 } from './types';
 import { buildCenterline, nearestOnTrack, pointAtProgress } from '../track/centerline';
+import { hazardPointAt } from '../track/hazards';
 import type { NearestInfo } from './types';
 import {
   AI_LINE_OFFSETS,
@@ -73,6 +74,7 @@ export interface RaceKart {
   invulnTimer: number;
   respawnCooldown: number;
   padCooldown: number;
+  hazardCooldown: number;
   driftCharge: number;
   drifting: boolean;
   driftDir: number;
@@ -132,6 +134,13 @@ export interface RuntimePad {
   index: number;
 }
 
+export interface RuntimeHazard {
+  def: HazardDef;
+  x: number;
+  z: number;
+  radius: number;
+}
+
 export interface RaceState {
   track: TrackDefinition;
   samples: TrackSamples;
@@ -144,6 +153,7 @@ export interface RaceState {
   difficulty: DifficultyKey;
   itemBoxes: RuntimeBox[];
   boostPads: RuntimePad[];
+  hazards: RuntimeHazard[];
   projectiles: Projectile[];
   traps: Trap[];
   events: RaceEvent[];
@@ -263,6 +273,7 @@ export function createRace(opts: CreateRaceOptions): RaceState {
       invulnTimer: 0,
       respawnCooldown: 0,
       padCooldown: 0,
+      hazardCooldown: 0,
       driftCharge: 0,
       drifting: false,
       driftDir: 0,
@@ -295,6 +306,11 @@ export function createRace(opts: CreateRaceOptions): RaceState {
     return { progress: p.progress, lateral: p.lateral, x: tp.point.x, z: tp.point.z, index: tp.index };
   });
 
+  const hazards: RuntimeHazard[] = track.hazards.map((def) => {
+    const hp = hazardPointAt(samples, def, 0);
+    return { def, x: hp.point.x, z: hp.point.z, radius: hp.radius };
+  });
+
   const player = karts[playerSlot];
 
   const race: RaceState = {
@@ -309,6 +325,7 @@ export function createRace(opts: CreateRaceOptions): RaceState {
     difficulty,
     itemBoxes,
     boostPads,
+    hazards,
     projectiles: [],
     traps: [],
     events: [],
@@ -534,6 +551,43 @@ function applyHit(race: RaceState, kart: RaceKart, kind: 'projectile' | 'trap'):
   return true;
 }
 
+function updateSweepers(race: RaceState): void {
+  for (const h of race.hazards) {
+    const hp = hazardPointAt(race.samples, h.def, race.time);
+    h.x = hp.point.x;
+    h.z = hp.point.z;
+    h.radius = hp.radius;
+  }
+  for (const k of race.karts) {
+    if (k.finished || k.hazardCooldown > 0 || k.invulnTimer > 0) continue;
+    for (const h of race.hazards) {
+      const dx = k.x - h.x;
+      const dz = k.z - h.z;
+      const reach = h.radius + k.radius * 0.7;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > reach * reach) continue;
+      if (k.shieldTimer > 0) {
+        k.shieldTimer = 0;
+        race.events.push({ type: 'shieldblock', kartId: k.id });
+        k.hazardCooldown = 1.0;
+      } else {
+        k.drifting = false;
+        k.driftCharge = 0;
+        k.driftDir = 0;
+        k.stunTimer = Math.max(k.stunTimer, 0.22);
+        k.slowTimer = Math.max(k.slowTimer, 1.1);
+        k.speed *= 0.55;
+        k.hazardCooldown = 1.4;
+        race.events.push({ type: 'hazard', kartId: k.id, x: h.x, z: h.z });
+      }
+      const d = Math.sqrt(d2) || 1;
+      k.x += (dx / d) * (reach - d + 0.05);
+      k.z += (dz / d) * (reach - d + 0.05);
+      break;
+    }
+  }
+}
+
 function updateHazards(race: RaceState, dt: number): void {
   for (const p of race.projectiles) {
     if (p.dead) continue;
@@ -707,6 +761,7 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
     k.invulnTimer = Math.max(0, k.invulnTimer - step);
     k.respawnCooldown = Math.max(0, k.respawnCooldown - step);
     k.padCooldown = Math.max(0, k.padCooldown - step);
+    k.hazardCooldown = Math.max(0, k.hazardCooldown - step);
     k.aiItemTimer = Math.max(0, k.aiItemTimer - step);
     k.wobbleTimer = Math.max(0, k.wobbleTimer - step);
   }
@@ -794,6 +849,7 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
   }
 
   // 9-10: triggers, hazards, standings
+  updateSweepers(race);
   updateItemBoxes(race, step);
   updateHazards(race, step);
   computeStandings(race);

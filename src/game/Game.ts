@@ -604,6 +604,13 @@ export class Game {
             this.ui.showToast(e.text === 'trap' ? 'SLICKED!' : 'OUCH!');
           }
           break;
+        case 'hazard':
+          if (e.kartId === player.id) {
+            this.audio.play('hit');
+            this.shake = this.settings.reducedEffects ? 0 : 0.45;
+            this.ui.showToast('SWEPT!');
+          }
+          break;
         case 'shieldblock':
           if (e.kartId === player.id) {
             this.audio.play('shieldblock');
@@ -778,6 +785,15 @@ export class Game {
     for (let i = 0; i < tv.padMeshes.length; i++) {
       const s = 1 + Math.sin(this.elapsed * 5 + i) * 0.035;
       tv.padMeshes[i].scale.set(s, 1, s);
+    }
+    for (let i = 0; i < tv.hazardMeshes.length; i++) {
+      const mesh = tv.hazardMeshes[i];
+      const hazard = race?.hazards[i];
+      if (hazard) {
+        mesh.position.x = hazard.x;
+        mesh.position.z = hazard.z;
+      }
+      mesh.rotation.y += dt * 1.6;
     }
   }
 

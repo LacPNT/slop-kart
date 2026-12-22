@@ -1,6 +1,7 @@
 import type { RaceKart, RaceState } from './race';
 import type { KartInput } from './physics';
 import { clamp, normalizeAngle } from './math';
+import { hazardLateralAt } from '../track/hazards';
 
 export interface AIOutput {
   input: KartInput;
@@ -33,6 +34,19 @@ export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOu
     const passSign = Math.abs(side) > 0.3 ? -Math.sign(side) : kart.id % 2 === 0 ? -1 : 1;
     desiredLineOffset = clamp(kart.aiLineOffset + passSign * 2.2, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
     speedCap = Math.min(speedCap, Math.max(9, Math.abs(other.speed) + 2.0));
+  }
+
+  // Sweeper avoidance: predict where the hazard will be when we arrive and pick the free side.
+  for (const h of race.hazards) {
+    const aheadMeters = ((h.def.progress - kart.progress + 1) % 1) * samples.length;
+    if (aheadMeters <= 0 || aheadMeters > 24 + speed * 0.5) continue;
+    const eta = aheadMeters / Math.max(8, speed);
+    const futureLateral = hazardLateralAt(h.def, race.time + eta);
+    const clearance = h.radius + 2.45;
+    if (Math.abs(desiredLineOffset - futureLateral) < clearance) {
+      const side = futureLateral >= 0 ? -1 : 1;
+      desiredLineOffset = clamp(futureLateral + side * clearance, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
+    }
   }
 
   const lookaheadDist = 11 + speed * 0.75;

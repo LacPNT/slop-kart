@@ -1,12 +1,14 @@
 import * as THREE from 'three';
-import type { QualityLevel, TrackDefinition, TrackSamples } from '../game/types';
+import type { LandmarkKind, QualityLevel, TrackDefinition, TrackSamples } from '../game/types';
 import { pointAtProgress } from '../track/centerline';
+import { hazardPointAt } from '../track/hazards';
 import { mulberry32 } from '../game/math';
 
 export interface TrackVisuals {
   group: THREE.Group;
   itemBoxes: THREE.Mesh[];
   padMeshes: THREE.Mesh[];
+  hazardMeshes: THREE.Object3D[];
   padShader: THREE.ShaderMaterial | null;
   dispose: () => void;
 }
@@ -204,6 +206,129 @@ function makePadTexture(accent: string): THREE.CanvasTexture {
   return tex;
 }
 
+function makeHazardStripesTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#1a1424';
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.fillStyle = '#ffcf33';
+  for (let i = -64; i < 256; i += 56) {
+    ctx.beginPath();
+    ctx.moveTo(i, 64);
+    ctx.lineTo(i + 26, 64);
+    ctx.lineTo(i + 26 + 64, 0);
+    ctx.lineTo(i + 64, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function buildLandmark(kind: LandmarkKind, theme: TrackDefinition['theme'], half: number): THREE.Group {
+  const group = new THREE.Group();
+  const accent = new THREE.Color(theme.accent);
+  const stoneColor = theme.scenery === 'cactus' ? 0xb87a4a : theme.scenery === 'trees' ? 0xe8e2d4 : 0x3a2f6d;
+  const stoneMat = new THREE.MeshLambertMaterial({ color: stoneColor });
+  const accentMat = new THREE.MeshBasicMaterial({ color: accent });
+  const darkMat = new THREE.MeshLambertMaterial({ color: 0x1a1726 });
+
+  if (kind === 'arch' || kind === 'ring') {
+    const radius = half + 2.8;
+    const isRing = kind === 'ring';
+    const tube = isRing ? 0.85 : 1.25;
+    const mat = isRing
+      ? new THREE.MeshBasicMaterial({ color: theme.curbA })
+      : new THREE.MeshLambertMaterial({ color: stoneColor });
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 7, 22, Math.PI), mat);
+    arch.position.y = 0.1;
+    group.add(arch);
+    if (isRing) {
+      const inner = new THREE.Mesh(new THREE.TorusGeometry(radius - 1.1, 0.35, 6, 20, Math.PI), accentMat);
+      inner.position.y = 0.1;
+      group.add(inner);
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.8, 2.2, 8), darkMat);
+        post.position.set(side * radius, 1.1, 0);
+        group.add(post);
+      }
+    } else {
+      for (const side of [-1, 1]) {
+        const base = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.4, 2.6), stoneMat);
+        base.position.set(side * radius, 1.2, 0);
+        group.add(base);
+      }
+      const keystone = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.8, 2.2), accentMat);
+      keystone.position.set(0, radius + 0.2, 0);
+      group.add(keystone);
+    }
+    return group;
+  }
+
+  if (kind === 'windmill') {
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 2.4, 10, 8), new THREE.MeshLambertMaterial({ color: 0xf1e7d0 }));
+    tower.position.y = 5;
+    group.add(tower);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.9, 2.2, 8), new THREE.MeshLambertMaterial({ color: 0xb8433a }));
+    roof.position.y = 11.1;
+    group.add(roof);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.7, 8), darkMat);
+    hub.rotation.x = Math.PI / 2;
+    hub.position.set(0, 9.2, 1.5);
+    group.add(hub);
+    const bladeMat = new THREE.MeshLambertMaterial({ color: 0xfff7e8 });
+    for (let i = 0; i < 4; i++) {
+      const arm = new THREE.Group();
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.75, 5.2, 0.22), i % 2 === 0 ? bladeMat : accentMat);
+      blade.position.y = 2.7;
+      arm.add(blade);
+      arm.position.set(0, 9.2, 1.9);
+      arm.rotation.z = (i * Math.PI) / 2 + 0.35;
+      group.add(arm);
+    }
+    return group;
+  }
+
+  if (kind === 'tower') {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.0, 2.2, 8), darkMat);
+    base.position.y = 1.1;
+    group.add(base);
+    const body = new THREE.Mesh(new THREE.ConeGeometry(1.9, 11, 6), stoneMat);
+    body.position.y = 7.6;
+    group.add(body);
+    for (let i = 0; i < 3; i++) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(1.75 - i * 0.35, 0.22, 6, 14), accentMat);
+      band.rotation.x = Math.PI / 2;
+      band.position.y = 5 + i * 2.6;
+      group.add(band);
+    }
+    const orb = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), accentMat);
+    orb.position.y = 14.3;
+    group.add(orb);
+    return group;
+  }
+
+  // beacon
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2.2, 1.4, 8), darkMat);
+  base.position.y = 0.7;
+  group.add(base);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.46, 10.5, 6), new THREE.MeshLambertMaterial({ color: 0xdedde8 }));
+  pole.position.y = 6.2;
+  group.add(pole);
+  const lamp = new THREE.Mesh(new THREE.OctahedronGeometry(1.35, 0), accentMat);
+  lamp.position.y = 12.2;
+  group.add(lamp);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.18, 6, 18), accentMat);
+  halo.position.y = 12.2;
+  group.add(halo);
+  return group;
+}
+
 function makeAnimatedPadMaterial(accent: number): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -365,6 +490,48 @@ export function buildTrackVisuals(
     itemBoxes.push(mesh);
   }
 
+  // Sweeper hazards: a moving hazard orb plus a painted warning band across the road.
+  const hazardMeshes: THREE.Object3D[] = [];
+  if (track.hazards.length > 0) {
+    const stripeTex = makeHazardStripesTexture();
+    const bandMat = new THREE.MeshBasicMaterial({ map: stripeTex, transparent: true, opacity: 0.82, depthWrite: false, side: THREE.DoubleSide });
+    const orbMat = new THREE.MeshLambertMaterial({ color: 0xff3b30 });
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd23f });
+    for (const hazardDef of track.hazards) {
+      const tp = pointAtProgress(samples, hazardDef.progress, 0);
+      const heading = Math.atan2(tp.tangent.x, tp.tangent.z);
+      const band = new THREE.Mesh(new THREE.PlaneGeometry(track.width * 0.96, 2.3), bandMat);
+      band.geometry.rotateX(-Math.PI / 2);
+      band.position.set(tp.point.x, 0.06, tp.point.z);
+      band.rotation.y = heading;
+      group.add(band);
+
+      const hp = hazardPointAt(samples, hazardDef, 0);
+      const orb = new THREE.Group();
+      orb.position.set(hp.point.x, 0, hp.point.z);
+      const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), orbMat);
+      ball.scale.setScalar(hp.radius);
+      ball.position.y = hp.radius * 0.95;
+      ball.castShadow = quality === 'high';
+      orb.add(ball);
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(hp.radius * 1.25, 0.14, 6, 16), ringMat);
+      halo.rotation.x = Math.PI / 2;
+      halo.position.y = hp.radius * 0.95;
+      orb.add(halo);
+      group.add(orb);
+      hazardMeshes.push(orb);
+    }
+  }
+
+  // Landmarks at section boundaries: navigation cues visible on approach.
+  for (const landmark of track.landmarks) {
+    const tp = pointAtProgress(samples, landmark.progress, landmark.lateral ?? 0);
+    const lm = buildLandmark(landmark.kind, theme, half);
+    lm.position.set(tp.point.x, 0, tp.point.z);
+    lm.rotation.y = Math.atan2(tp.tangent.x, tp.tangent.z);
+    group.add(lm);
+  }
+
   // Background hills
   const hillMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(theme.fog).multiplyScalar(0.72) });
   const hillGeo = new THREE.ConeGeometry(1, 1, 6);
@@ -523,6 +690,7 @@ export function buildTrackVisuals(
     group,
     itemBoxes,
     padMeshes,
+    hazardMeshes,
     padShader,
     dispose: () => disposeGroup(group),
   };

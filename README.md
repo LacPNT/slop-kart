@@ -6,11 +6,14 @@ See [GRAPHICS_RESEARCH.md](GRAPHICS_RESEARCH.md) for the code-driven graphic des
 
 See [SPEED_AND_COLLISION_RESEARCH.md](SPEED_AND_COLLISION_RESEARCH.md) for speed-feeling and arcade car-collision research.
 
+See [RACING_LEVEL_DESIGN_RESEARCH.md](RACING_LEVEL_DESIGN_RESEARCH.md) for track flow, difficulty, overtaking, checkpoints, AI lines, and level-validation research.
+
 ![Slop Kart main menu](docs/screenshots/menu.png)
 
 ## What's in the game
 
-- **Three original tracks** — Sunburst Speedway (easy desert sweepers), Clover Bend (medium meadow switchbacks), and Neon Ring (hard midnight circuit).
+- **Three redesigned tracks with distinct rhythm and identity** — Sunburst Speedway (wide desert sweepers, two boost straights, forgiving hairpin), Clover Bend (meadow left-right switchback, inside pinch, two exit sweeps), and Neon Ring (midnight drift sweeper, compound technical midsection, final-corner boost decision). Each has paired item-box lines, off-center boost pads, landmark set-pieces at section boundaries, and design metadata (identity, rhythm, target lap, intended passing-zone count).
+- **Dynamic sweeping hazards** — telegraphed hazard orbs sweep across the road on fixed cycles (1 on Sunburst, 2 on Clover, 3 on Neon). Contact cuts speed and resets drift; a Bubble Shield absorbs one sweep, and AI karts predict and steer around the swept lane. Painted warning bands mark each sweep zone.
 - **Three karts** with distinct speed, acceleration, and turning stats, plus eight paint colors.
 - **Arcade driving** — tuned for high speed: 115–140 km/h top speeds (up to ~200 km/h with boost), braking/reverse, steering, off-road slowdown, drift charge with release mini-turbo, boost pads, and manual/automatic respawn.
 - **Kart-to-kart collision** — forgiving circle colliders with swept high-speed detection, positional separation, impact-based speed loss, small heading deflection/wobble, per-pair contact cooldowns, bump SFX/sparks, and AI passing adjustments.
@@ -56,14 +59,29 @@ npm run build      # typecheck + production build to dist/
 npm run preview    # serve the production build
 npm run typecheck  # TypeScript only
 npm test           # Vitest suite
+npm run track:report  # design validation report for every track
+npm run sim:check     # headless AI race sanity check on every track
 ```
+
+### Track design validation
+
+`npm run track:report` prints the development report from `RACING_LEVEL_DESIGN_RESEARCH.md`: length, width, target lap, major corners, tightest radius, full-throttle ratio, passing zones, checkpoint spacing, section separation, pickup/sweep bounds, landmarks, and hazards. It fails when a track breaks a design invariant (self-overlap, tight corner, out-of-bounds placement, missing passing zones).
+
+Design rules enforced by tests and the report:
+
+- closed loop, raw corner radius above 7 m, lane separation above 1.3× track width;
+- item boxes, boost pads and full hazard sweeps stay inside the road;
+- boost pads are not placed immediately before a sharp corner;
+- at least two passing zones per track, matching the track's declared `design.passingZoneCount`;
+- difficulty roles progress measurably: easy has more full-throttle time and a wider road, hard has more corners and the tightest technical density.
 
 ### Tests
 
 The Vitest suite covers pure gameplay logic without needing WebGL:
 
 - `tests/physics.test.ts` — acceleration, braking, steering, off-road limits, drift boost, stun.
-- `tests/track.test.ts` — closed-loop validity, minimum corner radius, non-overlap, nearest-point/progress lookup.
+- `tests/track.test.ts` — closed-loop validity, minimum corner radius, non-overlap, nearest-point/progress lookup, design-metric validation, hazard sweep bounds, and difficulty-role progression.
+- `tests/hazard.test.ts` — hazard sweep periodicity, contact slowdown/event/cooldown, and shield absorption.
 - `tests/collision.test.ts` — circle overlap, no-overlap/touching, coincident fallback normals, pair resolution, speed-loss curve, sweep detection, segment sweep, pair keys.
 - `tests/speedFeel.test.ts` — FOV/distance/look-ahead curves, smoothing, boost ignition, reduced-effects behavior.
 - `tests/raceCollision.test.ts` — race integration: bump events, separation, cooldown expiry, invulnerability/finished skips, checkpoint state untouched.
@@ -86,14 +104,16 @@ src/
     physics.ts               fixed-step arcade kart movement and drift
     collision.ts             pure circle overlap/resolution, sweeps, pair keys
     speedFeel.ts             presentation-only speed/accel/boost state + camera curves
-    ai.ts                    waypoint look-ahead, corner speed, passing, stuck recovery
+    ai.ts                    waypoint look-ahead, corner speed, passing, hazard avoidance, stuck recovery
     input.ts                 keyboard + gamepad + touch -> action state
     constants.ts             kart stats, colors, items, difficulty, tuning
     math.ts                  angle/time/PRNG helpers
     types.ts                 shared plain data types
   track/
     centerline.ts            closed Catmull-Rom sampling, nearest-point projection
-    tracks.ts                track definitions, themes, item/boost placement
+    tracks.ts                track definitions, themes, item/boost/hazard/landmark placement
+    hazards.ts               deterministic lateral sweep motion and world position
+    metrics.ts               design validation: corners, passing zones, placement bounds, issues
   rendering/
     trackBuilder.ts          procedural road, curbs, gate, pads, boxes, scenery, markers
     speedStreaks.ts          camera-space boost/high-speed streak overlay
@@ -109,7 +129,9 @@ tests/                       Vitest suites
 Key implementation notes:
 
 - **Fixed-step simulation.** The render loop uses `renderer.setAnimationLoop()`, clamps frame deltas to 0.1 s, accumulates into 1/60 s steps, and caps catch-up at six steps per frame.
-- **Track model.** Each track is a closed Catmull-Rom centerline resampled to 480/560 equally spaced nodes. The same samples drive the road mesh, checkpoints, respawn headings, minimap, AI targets, and nearest-point progress tracking.
+- **Track model.** Each track is a closed Catmull-Rom centerline resampled to 480/560 equally spaced nodes. The same samples drive the road mesh, checkpoints, respawn headings, minimap, AI targets, nearest-point progress tracking, hazard motion, and landmark placement. Layouts are authored as filleted polygon corners then uniformly resampled so straights, constant-radius corners, and passing zones are intentional rather than accidental.
+- **Dynamic hazards.** Hazards are deterministic functions of race time (`hazardLateralAt`), so simulation, AI prediction, rendering, and tests all share one source of truth. They are pure lateral sweeps constrained to the road; collision uses a circle check with a per-kart cooldown, and the visual orb position is read from race state each frame.
+- **Landmarks.** `landmarks` place large theme-aware set-pieces (rock/neon arch, windmill, pylon tower, beacon) at braking zones and section boundaries without blocking the road.
 - **Checkpoints and laps.** Ten (or twelve) ordered gates must be crossed in sequence; the finish line only counts as a lap after the last gate. Respawning returns to the last passed checkpoint without advancing the checkpoint or lap state; completing a lap also moves the respawn anchor to the finish line so an early next-lap respawn does not jump backward.
 - **Items.** A generic item table drives HUD icons/names and effect rules; projectiles and traps reuse slot pools and are removed after expiry or hit. Shields absorb one hit.
 - **Persistence.** Save data uses `slop-kart-save-v1` with schema version 1, field-level sanitization, and an in-memory fallback if localStorage throws or is unavailable.
@@ -117,7 +139,7 @@ Key implementation notes:
 - **Collision.** `src/game/collision.ts` provides pure circle geometry, swept-circle detection, segment sweep for future barriers, and `resolveKartPair`. Collisions run after physics and before track sampling/checkpoints, split penetration, apply quadratic speed loss on closing contact with a 0.14 s per-pair cooldown, skip finished/invulnerable karts, and emit `kartBump` events. Track limits remain the research-recommended soft boundary (off-road slowdown + respawn), with no hard wall collider.
 - **AI collision behavior.** AI karts nudge their target line when a kart is directly ahead and ease their speed cap; stuck recovery uses position displacement instead of lap distance and cannot false-trigger at the finish line.
 - **Rendering quality.** Low/Medium/High adjust pixel-ratio cap, shadow-map usage/size, scenery density, and particle budget. Reduced effects disables screen shake, speed streaks, and boost vignette and thins particles.
-- **Resource lifecycle.** Track geometry, textures, materials, kart models, particles, and speed streaks are disposed when rebuilding the preview or starting a new race.
+- **Resource lifecycle.** Track geometry, textures, materials, kart models, particles, hazards, landmarks, and speed streaks are disposed when rebuilding the preview or starting a new race.
 
 ## Deployment
 
