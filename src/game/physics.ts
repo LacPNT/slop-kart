@@ -53,8 +53,8 @@ export function stepKartPhysics(kart: PhysicsKart, input: KartInput, ctx: Physic
   const boosted = kart.boostTimer > 0;
   const slowed = kart.slowTimer > 0 && !boosted;
   const slowFactor = slowed ? 0.55 : 1;
-  const maxForward = ctx.stats.maxSpeed * surfaceSpeed * (boosted ? 1.32 : 1) * slowFactor;
-  const accelMul = (boosted ? 1.7 : 1) * surfaceAccel;
+  const maxForward = ctx.stats.maxSpeed * surfaceSpeed * (boosted ? 1.42 : 1) * slowFactor;
+  const accelMul = (boosted ? 1.85 : 1) * surfaceAccel;
 
   let s = kart.speed;
   if (throttle) {
@@ -93,7 +93,7 @@ export function stepKartPhysics(kart: PhysicsKart, input: KartInput, ctx: Physic
     const release = !input.drift || speedAbs < 6 || stunned;
     if (release) {
       if (kart.driftCharge >= DRIFT_BOOST_THRESHOLD && !stunned && !offroad) {
-        kart.boostTimer = Math.max(kart.boostTimer, Math.min(1.6, 0.45 + kart.driftCharge * 0.55));
+        kart.boostTimer = Math.max(kart.boostTimer, Math.min(1.85, 0.5 + kart.driftCharge * 0.6));
         result.driftBoosted = true;
       }
       kart.drifting = false;

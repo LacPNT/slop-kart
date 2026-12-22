@@ -386,7 +386,7 @@ export function buildTrackVisuals(
   group.add(hills);
 
   // Roadside marker posts: regular near-field references that make speed readable.
-  const markerStep = quality === 'high' ? 10 : quality === 'medium' ? 14 : 22;
+  const markerStep = quality === 'high' ? 8 : quality === 'medium' ? 11 : 17;
   const markerSliceCount = Math.ceil(samples.count / markerStep);
   const markerCount = markerSliceCount * 2;
   const postGeo = new THREE.BoxGeometry(0.16, 1.05, 0.16);

@@ -265,7 +265,7 @@ export class Game {
     const particles = new ParticlePool(this.settings.reducedEffects ? 80 : this.settings.quality === 'low' ? 140 : 260);
     this.particles = particles;
     scene.add(particles.points);
-    const streaks = new SpeedStreaks(this.settings.quality === 'low' ? 16 : 30);
+    const streaks = new SpeedStreaks(this.settings.quality === 'low' ? 24 : 44);
     this.speedStreaks = streaks;
     scene.add(streaks.object);
     this.scene = scene;
@@ -504,7 +504,7 @@ export class Game {
       reducedEffects: this.settings.reducedEffects,
     });
     if (ignition && !this.settings.reducedEffects) {
-      this.shake = Math.max(this.shake, 0.07);
+      this.shake = Math.max(this.shake, 0.1);
     }
 
     this.syncKartModels(race, dt);
@@ -517,7 +517,7 @@ export class Game {
       this.speedFeel.boostStrength,
       dt,
     );
-    const vignetteOn = streaksActive && (playerKart.boostTimer > 0 || this.speedFeel.boostStrength > 0.35);
+    const vignetteOn = streaksActive && (playerKart.boostTimer > 0 || this.speedFeel.boostStrength > 0.2 || this.speedFeel.smoothSpeedRatio > 0.84);
     this.ui.setBoostVignette(vignetteOn);
     this.animateTrackVisuals(dt, race);
     this.emitParticles(race, dt);
@@ -726,7 +726,7 @@ export class Game {
       : this.speedFeel.smoothSpeedRatio;
     const boostStrength = immediate ? (k.boostTimer > 0 ? 1 : 0) : this.speedFeel.boostStrength;
     const dist = cameraDistance(speedRatio, boostStrength, reduced);
-    const height = 4.0 + (reduced ? 0.2 : 0.35) * speedRatio + (reduced ? 0.1 : 0.2) * boostStrength;
+    const height = 4.0 + (reduced ? 0.2 : 0.45) * speedRatio + (reduced ? 0.1 : 0.3) * boostStrength;
     let desiredX = k.x - fx * dist;
     let desiredY = height;
     let desiredZ = k.z - fz * dist;
@@ -739,14 +739,14 @@ export class Game {
     const lookX = k.x + fx * lookAhead;
     const lookY = 1.15;
     const lookZ = k.z + fz * lookAhead;
-    const targetFov = speedFov(speedRatio, boostStrength, reduced) + (reduced ? 0 : this.speedFeel.boostIgnition * 1.5);
+    const targetFov = speedFov(speedRatio, boostStrength, reduced) + (reduced ? 0 : this.speedFeel.boostIgnition * 2.2);
 
     if (immediate) {
       this.cameraPos.set(desiredX, desiredY, desiredZ);
       this.cameraLook.set(lookX, lookY, lookZ);
       this.camera.fov = targetFov;
     } else {
-      const a = 1 - Math.exp(-6.5 * dt);
+      const a = 1 - Math.exp(-7.4 * dt);
       this.cameraPos.x += (desiredX - this.cameraPos.x) * a;
       this.cameraPos.y += (desiredY - this.cameraPos.y) * a;
       this.cameraPos.z += (desiredZ - this.cameraPos.z) * a;
@@ -754,7 +754,7 @@ export class Game {
       this.cameraLook.x += (lookX - this.cameraLook.x) * b;
       this.cameraLook.y += (lookY - this.cameraLook.y) * b;
       this.cameraLook.z += (lookZ - this.cameraLook.z) * b;
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5);
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
     }
     this.camera.updateProjectionMatrix();
     this.camera.position.copy(this.cameraPos);

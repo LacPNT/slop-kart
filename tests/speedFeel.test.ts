@@ -20,11 +20,11 @@ describe('speed feel presentation', () => {
 
   it('widens FOV modestly with speed and less during boost', () => {
     expect(speedFov(0, 0, false)).toBeCloseTo(66, 5);
-    expect(speedFov(1, 0, false)).toBeCloseTo(73, 5);
-    expect(speedFov(1, 1, false)).toBeCloseTo(77, 5);
-    expect(speedFov(1, 1, true)).toBeCloseTo(72, 5);
+    expect(speedFov(1, 0, false)).toBeCloseTo(75, 5);
+    expect(speedFov(1, 1, false)).toBeCloseTo(81, 5);
+    expect(speedFov(1, 1, true)).toBeCloseTo(74, 5);
     expect(speedFov(0.5, 0, false)).toBeGreaterThan(66);
-    expect(speedFov(0.5, 0, false)).toBeLessThan(73);
+    expect(speedFov(0.5, 0, false)).toBeLessThan(75);
     expect(speedFov(1, 1, true)).toBeLessThan(speedFov(1, 1, false));
   });
 

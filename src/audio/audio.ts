@@ -144,20 +144,20 @@ export class AudioManager {
     const t = this.ctx.currentTime;
     const ratio = Math.max(0, Math.min(1.2, speedRatio));
     const load = throttle ? 1 : 0;
-    const freq = 52 + ratio * 150 + load * 16 + (boost ? 20 : 0);
+    const freq = 52 + ratio * 175 + load * 16 + (boost ? 24 : 0);
     this.engineOsc.frequency.setTargetAtTime(freq, t, 0.05);
     this.engineOsc2.frequency.setTargetAtTime(freq * 0.5, t, 0.05);
-    this.engineFilter.frequency.setTargetAtTime(320 + ratio * 900 + load * 220 + (boost ? 260 : 0), t, 0.08);
+    this.engineFilter.frequency.setTargetAtTime(320 + ratio * 1100 + load * 220 + (boost ? 320 : 0), t, 0.08);
     const target = active ? 0.02 + ratio * 0.034 + load * 0.014 : 0;
     this.engineGain.gain.setTargetAtTime(target, t, 0.06);
 
     if (this.boostOsc && this.boostGain) {
       this.boostOsc.frequency.setTargetAtTime(freq * 2.02, t, 0.05);
-      this.boostGain.gain.setTargetAtTime(active && boost ? 0.016 : 0, t, 0.08);
+      this.boostGain.gain.setTargetAtTime(active && boost ? 0.02 : 0, t, 0.08);
     }
     if (this.windGain && this.windFilter) {
       this.windFilter.frequency.setTargetAtTime(520 + ratio * 900, t, 0.1);
-      const windTarget = active ? Math.min(0.06, ratio * ratio * 0.032 + (boost ? 0.018 : 0)) : 0;
+      const windTarget = active ? Math.min(0.08, ratio * ratio * 0.04 + (boost ? 0.024 : 0)) : 0;
       this.windGain.gain.setTargetAtTime(windTarget, t, 0.12);
     }
     if (this.rumbleGain) {

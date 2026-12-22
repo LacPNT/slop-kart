@@ -448,7 +448,7 @@ export function useItem(race: RaceState, kart: RaceKart): boolean {
   const fz = Math.cos(kart.heading);
 
   if (item === 'boost') {
-    kart.boostTimer = Math.max(kart.boostTimer, 2.0);
+    kart.boostTimer = Math.max(kart.boostTimer, 2.4);
   } else if (item === 'shield') {
     kart.shieldTimer = Math.max(kart.shieldTimer, 6.0);
   } else if (item === 'projectile') {
@@ -730,7 +730,7 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
       for (const pad of race.boostPads) {
         const dMeters = Math.abs(wrapDelta(near.progress - pad.progress)) * race.samples.length;
         if (dMeters < 3.2 && Math.abs(near.lateral - pad.lateral) < BOOST_PAD_RADIUS) {
-          k.boostTimer = Math.max(k.boostTimer, 1.15);
+          k.boostTimer = Math.max(k.boostTimer, 1.3);
           k.padCooldown = 1.2;
           race.events.push({ type: 'boostpad', kartId: k.id });
           break;

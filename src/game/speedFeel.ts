@@ -44,21 +44,21 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
 
 export function speedFov(speedRatio: number, boostStrength: number, reducedEffects: boolean): number {
   const base = 66;
-  const speedAdd = (reducedEffects ? 4 : 7) * smoothstep(0.15, 1, clamp(speedRatio, 0, 1));
-  const boostAdd = (reducedEffects ? 2 : 4) * clamp(boostStrength, 0, 1);
+  const speedAdd = (reducedEffects ? 5 : 9) * smoothstep(0.15, 1, clamp(speedRatio, 0, 1));
+  const boostAdd = (reducedEffects ? 3 : 6) * clamp(boostStrength, 0, 1);
   return base + speedAdd + boostAdd;
 }
 
 export function cameraDistance(speedRatio: number, boostStrength: number, reducedEffects: boolean): number {
   const r = clamp(speedRatio, 0, 1);
   const b = clamp(boostStrength, 0, 1);
-  return 8.6 + (reducedEffects ? 0.7 : 1.3) * r + (reducedEffects ? 0.4 : 0.9) * b;
+  return 8.6 + (reducedEffects ? 0.8 : 1.9) * r + (reducedEffects ? 0.5 : 1.5) * b;
 }
 
 export function cameraLookAhead(speed: number, speedRatio: number, reducedEffects: boolean): number {
   if (speed < -0.5) return 2.2;
   const r = clamp(speedRatio, 0, 1);
-  return 5.0 + (reducedEffects ? 0.7 : 1.5) * r;
+  return 5.0 + (reducedEffects ? 0.8 : 2.3) * r;
 }
 
 /** Updates presentation-only speed state. Returns true on the frame a boost ignites. */

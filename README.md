@@ -12,9 +12,9 @@ See [SPEED_AND_COLLISION_RESEARCH.md](SPEED_AND_COLLISION_RESEARCH.md) for speed
 
 - **Three original tracks** — Sunburst Speedway (easy desert sweepers), Clover Bend (medium meadow switchbacks), and Neon Ring (hard midnight circuit).
 - **Three karts** with distinct speed, acceleration, and turning stats, plus eight paint colors.
-- **Arcade driving** — acceleration, braking/reverse, steering, off-road slowdown, drift charge with release mini-turbo, boost pads, and manual/automatic respawn.
+- **Arcade driving** — tuned for high speed: 115–140 km/h top speeds (up to ~200 km/h with boost), braking/reverse, steering, off-road slowdown, drift charge with release mini-turbo, boost pads, and manual/automatic respawn.
 - **Kart-to-kart collision** — forgiving circle colliders with swept high-speed detection, positional separation, impact-based speed loss, small heading deflection/wobble, per-pair contact cooldowns, bump SFX/sparks, and AI passing adjustments.
-- **Speed-feel cues** — smoothed FOV and camera pull-back, acceleration impulse, boost ignition kick, boost-only speed streaks and vignette, roadside marker posts, and layered engine/wind/off-road/boost audio (suppressed or reduced by Reduced effects).
+- **Speed-feel cues** — smoothed FOV and camera pull-back, acceleration impulse, boost ignition kick, speed/boost streaks and vignette, roadside marker posts, and layered engine/wind/off-road/boost audio (suppressed or reduced by Reduced effects).
 - **Race loop** — 3-2-1-Go countdown, three laps, ordered checkpoint gates, lap timing, live standings, finish and results screen.
 - **Three AI opponents** with look-ahead steering, corner-speed planning, item use, and stuck-recovery; Easy/Normal/Hard difficulty.
 - **Five items** from spinning pickup boxes — Turbo Boost, Bubble Shield, Slop Shot (straight projectile), Slick Trap, and Homing Slime — with visual/audio feedback and pooled effects.

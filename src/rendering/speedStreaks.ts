@@ -72,8 +72,8 @@ export class SpeedStreaks {
       this.object.visible = false;
       return;
     }
-    const speedIntensity = clamp((speedRatio - 0.72) / 0.28, 0, 1) * 0.3;
-    const intensity = clamp(speedIntensity + boostStrength * 0.8, 0, 1);
+    const speedIntensity = clamp((speedRatio - 0.55) / 0.45, 0, 1) * 0.42;
+    const intensity = clamp(speedIntensity + boostStrength * 0.95, 0, 1);
     if (intensity <= 0.01) {
       this.object.visible = false;
       return;
@@ -81,11 +81,11 @@ export class SpeedStreaks {
     this.object.visible = true;
     this.object.position.copy(camera.position);
     this.object.quaternion.copy(camera.quaternion);
-    this.material.opacity = intensity * 0.5;
+    this.material.opacity = intensity * 0.65;
     const flow = Math.min(dt, 0.05);
     for (let i = 0; i < this.count; i++) {
       const s = this.streaks[i];
-      s.z += (s.speed + speedRatio * 18 + boostStrength * 46) * flow;
+      s.z += (s.speed + speedRatio * 24 + boostStrength * 62) * flow;
       if (s.z > -2.5) this.resetStreak(i, false);
     }
     this.writePositions(boostStrength);
