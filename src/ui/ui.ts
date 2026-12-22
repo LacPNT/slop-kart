@@ -116,6 +116,7 @@ export class UI {
   private itemName = byId<HTMLDivElement>('item-name');
   private toastEl = byId<HTMLDivElement>('toast');
   private minimap = byId<HTMLCanvasElement>('minimap');
+  private boostVignette = byId<HTMLDivElement>('boost-vignette');
   private resultsTitle = byId<HTMLHeadingElement>('results-title');
   private resultsSub = byId<HTMLDivElement>('results-sub');
   private resultsTable = byId<HTMLDivElement>('results-table');
@@ -497,6 +498,10 @@ export class UI {
   setTouchVisible(visible: boolean): void {
     this.touchRequested = visible;
     this.touchEl.classList.toggle('hidden', !(visible && this.touchDevice));
+  }
+
+  setBoostVignette(active: boolean): void {
+    this.boostVignette.classList.toggle('active', active);
   }
 
   showToastMessage(text: string): void {

@@ -5,12 +5,14 @@ import {
   AI_LINE_OFFSETS,
   AI_NAMES,
   BOOST_PAD_RADIUS,
+  BUMP_CONTACT_COOLDOWN,
   DIFFICULTIES,
   ITEM_BOX_RADIUS,
   ITEM_BOX_RESPAWN,
   ITEM_DEFS,
   ITEM_IDS,
   KART_ARCHETYPES,
+  KART_COLLIDER_RADIUS,
   KART_COLORS,
   OFFROAD_LIMIT,
   OFFROAD_TIME_LIMIT,
@@ -23,15 +25,20 @@ import { clamp, mulberry32, normalizeAngle, wrap01, wrapDelta } from './math';
 import { stepKartPhysics } from './physics';
 import type { KartInput } from './physics';
 import { chooseAIInput } from './ai';
+import { pairKey, resolveKartPair } from './collision';
 
 export type RacePhase = 'countdown' | 'racing' | 'finished';
 
 export interface RaceEvent {
   type: string;
   kartId?: number;
+  otherId?: number;
   item?: ItemId;
   value?: number;
   text?: string;
+  impact?: number;
+  x?: number;
+  z?: number;
 }
 
 export interface RaceKart {
@@ -43,8 +50,12 @@ export interface RaceKart {
   color: string;
   x: number;
   z: number;
+  prevX: number;
+  prevZ: number;
   heading: number;
   speed: number;
+  radius: number;
+  wobbleTimer: number;
   lap: number;
   nextCheckpoint: number;
   lastCheckpointS: number;
@@ -76,7 +87,8 @@ export interface RaceKart {
   bestLapTime: number;
   aiLineOffset: number;
   aiStuckTimer: number;
-  aiStuckProgress: number;
+  aiStuckX: number;
+  aiStuckZ: number;
   aiItemTimer: number;
   aiItemDelay: number;
 }
@@ -135,6 +147,7 @@ export interface RaceState {
   projectiles: Projectile[];
   traps: Trap[];
   events: RaceEvent[];
+  contactCooldowns: Record<string, number>;
   nextEntityId: number;
   finishOrder: number[];
   rng: () => number;
@@ -227,8 +240,12 @@ export function createRace(opts: CreateRaceOptions): RaceState {
       color: KART_COLORS[colorIdx].hex,
       x: tp.point.x,
       z: tp.point.z,
+      prevX: tp.point.x,
+      prevZ: tp.point.z,
       heading,
       speed: 0,
+      radius: KART_COLLIDER_RADIUS,
+      wobbleTimer: 0,
       lap: 1,
       nextCheckpoint: 1 % track.checkpoints,
       lastCheckpointS: startProgress * L,
@@ -260,7 +277,8 @@ export function createRace(opts: CreateRaceOptions): RaceState {
       bestLapTime: 0,
       aiLineOffset: aiLine,
       aiStuckTimer: 0,
-      aiStuckProgress: startProgress * L,
+      aiStuckX: tp.point.x,
+      aiStuckZ: tp.point.z,
       aiItemTimer: 1.2 + rng() * 1.5,
       aiItemDelay: diff.itemDelay,
     };
@@ -294,6 +312,7 @@ export function createRace(opts: CreateRaceOptions): RaceState {
     projectiles: [],
     traps: [],
     events: [],
+    contactCooldowns: {},
     nextEntityId: 1,
     finishOrder: [],
     rng,
@@ -340,6 +359,7 @@ function updateCheckpoints(race: RaceState, k: RaceKart, near: NearestInfo): voi
       } else {
         k.lap += 1;
         k.nextCheckpoint = 1 % M;
+        k.lastCheckpointS = 0;
         race.events.push({ type: 'lap', kartId: k.id, value: k.lap });
       }
     } else {
@@ -356,8 +376,11 @@ export function respawnKart(race: RaceState, kart: RaceKart): void {
   const tp = pointAtProgress(race.samples, progress, 0);
   kart.x = tp.point.x;
   kart.z = tp.point.z;
+  kart.prevX = tp.point.x;
+  kart.prevZ = tp.point.z;
   kart.heading = Math.atan2(tp.tangent.x, tp.tangent.z);
   kart.speed = 0;
+  kart.wobbleTimer = 0;
   kart.drifting = false;
   kart.driftCharge = 0;
   kart.driftDir = 0;
@@ -374,7 +397,8 @@ export function respawnKart(race: RaceState, kart: RaceKart): void {
   kart.lateral = 0;
   kart.raceDistance = (kart.lap - 1) * L + kart.progressMeters;
   kart.aiStuckTimer = 0;
-  kart.aiStuckProgress = kart.raceDistance;
+  kart.aiStuckX = kart.x;
+  kart.aiStuckZ = kart.z;
   race.events.push({ type: 'respawn', kartId: kart.id });
 }
 
@@ -595,6 +619,67 @@ function updateItemBoxes(race: RaceState, dt: number): void {
   }
 }
 
+function resolveKartCollisions(race: RaceState): void {
+  const karts = race.karts;
+  for (let i = 0; i < karts.length; i++) {
+    const a = karts[i];
+    for (let j = i + 1; j < karts.length; j++) {
+      const b = karts[j];
+      if (a.finished || b.finished) continue;
+      if (a.invulnTimer > 0 || b.invulnTimer > 0) continue;
+      const key = pairKey(a.id, b.id);
+      const cooldown = race.contactCooldowns[key] ?? 0;
+      const res = resolveKartPair(
+        {
+          id: a.id,
+          x: a.x,
+          z: a.z,
+          prevX: a.prevX,
+          prevZ: a.prevZ,
+          heading: a.heading,
+          speed: a.speed,
+          radius: a.radius,
+        },
+        {
+          id: b.id,
+          x: b.x,
+          z: b.z,
+          prevX: b.prevX,
+          prevZ: b.prevZ,
+          heading: b.heading,
+          speed: b.speed,
+          radius: b.radius,
+        },
+        { allowImpulse: cooldown <= 0 },
+      );
+      if (!res) continue;
+      if (res.correction > 0) {
+        a.x -= res.nx * res.correction;
+        a.z -= res.nz * res.correction;
+        b.x += res.nx * res.correction;
+        b.z += res.nz * res.correction;
+      }
+      if (res.impact > 0 && cooldown <= 0) {
+        a.speed *= 1 - res.speedLoss;
+        b.speed *= 1 - res.speedLoss;
+        a.heading = normalizeAngle(a.heading + res.headingDeltaA);
+        b.heading = normalizeAngle(b.heading + res.headingDeltaB);
+        a.wobbleTimer = Math.max(a.wobbleTimer, res.wobbleTime);
+        b.wobbleTimer = Math.max(b.wobbleTimer, res.wobbleTime);
+        race.contactCooldowns[key] = BUMP_CONTACT_COOLDOWN;
+        race.events.push({
+          type: 'kartBump',
+          kartId: a.id,
+          otherId: b.id,
+          impact: res.impact,
+          x: res.x,
+          z: res.z,
+        });
+      }
+    }
+  }
+}
+
 export function updateRace(race: RaceState, dt: number, playerInput: KartInput, useItemPressed = false): void {
   if (race.phase === 'countdown') {
     race.countdown -= dt;
@@ -623,7 +708,16 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
     k.respawnCooldown = Math.max(0, k.respawnCooldown - step);
     k.padCooldown = Math.max(0, k.padCooldown - step);
     k.aiItemTimer = Math.max(0, k.aiItemTimer - step);
+    k.wobbleTimer = Math.max(0, k.wobbleTimer - step);
+  }
+  for (const key of Object.keys(race.contactCooldowns)) {
+    const next = race.contactCooldowns[key] - step;
+    if (next <= 0) delete race.contactCooldowns[key];
+    else race.contactCooldowns[key] = next;
+  }
 
+  // 1-4: sample surface, choose input, remember previous position, step physics
+  for (const k of race.karts) {
     let near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 60);
     k.offroad = Math.abs(near.lateral) > race.samples.halfWidth + 0.4;
     k.surface = k.offroad ? 'offroad' : 'road';
@@ -657,12 +751,20 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
       if (out.respawn && k.respawnCooldown <= 0) respawnKart(race, k);
     }
 
+    k.prevX = k.x;
+    k.prevZ = k.z;
     const res = stepKartPhysics(k, input, { surface: k.surface, stats: k.stats, dt: step });
     if (res.driftBoosted && k.isPlayer) {
       race.events.push({ type: 'driftboost', kartId: k.id });
     }
+  }
 
-    near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 60);
+  // 5: resolve kart-to-kart solid collisions after movement, before track rules
+  resolveKartCollisions(race);
+
+  // 6-8: re-sample positions/surfaces, apply off-road/respawn rules, update checkpoints
+  for (const k of race.karts) {
+    let near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 60);
     k.nearestIndex = near.index;
     k.progress = near.progress;
     k.progressMeters = near.s;
@@ -691,6 +793,7 @@ export function updateRace(race: RaceState, dt: number, playerInput: KartInput, 
     }
   }
 
+  // 9-10: triggers, hazards, standings
   updateItemBoxes(race, step);
   updateHazards(race, step);
   computeStandings(race);

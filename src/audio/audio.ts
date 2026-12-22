@@ -1,3 +1,5 @@
+import type { SurfaceKind } from '../game/types';
+
 function midi(n: number): number {
   return 440 * Math.pow(2, (n - 69) / 12);
 }
@@ -11,6 +13,13 @@ export class AudioManager {
   private engineOsc2: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private boostOsc: OscillatorNode | null = null;
+  private boostGain: GainNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windSource: AudioBufferSourceNode | null = null;
+  private rumbleGain: GainNode | null = null;
+  private rumbleSource: AudioBufferSourceNode | null = null;
   private enabled = true;
   private musicRunning = false;
   private musicTimer: number | null = null;
@@ -80,18 +89,89 @@ export class AudioManager {
     this.engineOsc2 = osc2;
     this.engineFilter = filter;
     this.engineGain = gain;
+
+    // Shared noise buffer for wind and off-road rumble layers.
+    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 2), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+    const windSource = ctx.createBufferSource();
+    windSource.buffer = buffer;
+    windSource.loop = true;
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 650;
+    windFilter.Q.value = 0.7;
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0;
+    windSource.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(this.sfxGain);
+    windSource.start();
+    this.windSource = windSource;
+    this.windFilter = windFilter;
+    this.windGain = windGain;
+
+    const rumbleSource = ctx.createBufferSource();
+    rumbleSource.buffer = buffer;
+    rumbleSource.loop = true;
+    const rumbleFilter = ctx.createBiquadFilter();
+    rumbleFilter.type = 'lowpass';
+    rumbleFilter.frequency.value = 170;
+    const rumbleGain = ctx.createGain();
+    rumbleGain.gain.value = 0;
+    rumbleSource.connect(rumbleFilter);
+    rumbleFilter.connect(rumbleGain);
+    rumbleGain.connect(this.sfxGain);
+    rumbleSource.start();
+    this.rumbleSource = rumbleSource;
+    this.rumbleGain = rumbleGain;
+
+    const boostOsc = ctx.createOscillator();
+    boostOsc.type = 'sawtooth';
+    boostOsc.frequency.value = 116;
+    const boostGain = ctx.createGain();
+    boostGain.gain.value = 0;
+    boostOsc.connect(boostGain);
+    boostGain.connect(this.sfxGain);
+    boostOsc.start();
+    this.boostOsc = boostOsc;
+    this.boostGain = boostGain;
   }
 
-  updateEngine(speedRatio: number, throttle: boolean, active: boolean, boost: boolean): void {
+  updateEngine(speedRatio: number, throttle: boolean, active: boolean, boost: boolean, surface: SurfaceKind = 'road'): void {
     if (!this.ctx || !this.engineGain || !this.engineOsc || !this.engineOsc2 || !this.engineFilter) return;
     const t = this.ctx.currentTime;
     const ratio = Math.max(0, Math.min(1.2, speedRatio));
-    const freq = 54 + ratio * 150 + (boost ? 26 : 0);
+    const load = throttle ? 1 : 0;
+    const freq = 52 + ratio * 150 + load * 16 + (boost ? 20 : 0);
     this.engineOsc.frequency.setTargetAtTime(freq, t, 0.05);
     this.engineOsc2.frequency.setTargetAtTime(freq * 0.5, t, 0.05);
-    this.engineFilter.frequency.setTargetAtTime(320 + ratio * 900 + (throttle ? 220 : 0), t, 0.08);
-    const target = active ? 0.022 + ratio * 0.035 + (throttle ? 0.012 : 0) : 0;
+    this.engineFilter.frequency.setTargetAtTime(320 + ratio * 900 + load * 220 + (boost ? 260 : 0), t, 0.08);
+    const target = active ? 0.02 + ratio * 0.034 + load * 0.014 : 0;
     this.engineGain.gain.setTargetAtTime(target, t, 0.06);
+
+    if (this.boostOsc && this.boostGain) {
+      this.boostOsc.frequency.setTargetAtTime(freq * 2.02, t, 0.05);
+      this.boostGain.gain.setTargetAtTime(active && boost ? 0.016 : 0, t, 0.08);
+    }
+    if (this.windGain && this.windFilter) {
+      this.windFilter.frequency.setTargetAtTime(520 + ratio * 900, t, 0.1);
+      const windTarget = active ? Math.min(0.06, ratio * ratio * 0.032 + (boost ? 0.018 : 0)) : 0;
+      this.windGain.gain.setTargetAtTime(windTarget, t, 0.12);
+    }
+    if (this.rumbleGain) {
+      const rumbleTarget = active && surface === 'offroad' ? 0.03 + ratio * 0.02 : 0;
+      this.rumbleGain.gain.setTargetAtTime(rumbleTarget, t, 0.08);
+    }
+  }
+
+  playBump(impact: number): void {
+    if (!this.ctx) return;
+    const amount = Math.max(0, Math.min(1, impact));
+    const dur = 0.07 + amount * 0.09;
+    this.tone(150 + amount * 70, dur, 'triangle', 0.03 + amount * 0.07, 72 + amount * 30);
+    if (amount > 0.55) this.tone(90, dur * 1.2, 'square', 0.015 + amount * 0.035, 55);
   }
 
   private startMusic(): void {
@@ -217,6 +297,9 @@ export class AudioManager {
     try {
       this.engineOsc?.stop();
       this.engineOsc2?.stop();
+      this.boostOsc?.stop();
+      this.windSource?.stop();
+      this.rumbleSource?.stop();
       this.ctx?.close();
     } catch {
       // ignore

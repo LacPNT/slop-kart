@@ -385,6 +385,36 @@ export function buildTrackVisuals(
   hills.instanceMatrix.needsUpdate = true;
   group.add(hills);
 
+  // Roadside marker posts: regular near-field references that make speed readable.
+  const markerStep = quality === 'high' ? 10 : quality === 'medium' ? 14 : 22;
+  const markerSliceCount = Math.ceil(samples.count / markerStep);
+  const markerCount = markerSliceCount * 2;
+  const postGeo = new THREE.BoxGeometry(0.16, 1.05, 0.16);
+  const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const posts = new THREE.InstancedMesh(postGeo, postMat, markerCount);
+  const markerA = new THREE.Color(theme.accent);
+  const markerB = new THREE.Color(0xf5f7ff);
+  let markerIndex = 0;
+  for (let m = 0; m < markerSliceCount; m++) {
+    const si = (m * markerStep) % samples.count;
+    const p = samples.points[si];
+    const nm = samples.normals[si];
+    for (const side of [-1, 1]) {
+      const lateral = side * (half + 1.25);
+      dummy.position.set(p.x + nm.x * lateral, 0.525, p.z + nm.z * lateral);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      posts.setMatrixAt(markerIndex, dummy.matrix);
+      posts.setColorAt(markerIndex, m % 2 === 0 ? markerA : markerB);
+      markerIndex++;
+    }
+  }
+  posts.instanceMatrix.needsUpdate = true;
+  if (posts.instanceColor) posts.instanceColor.needsUpdate = true;
+  posts.castShadow = quality === 'high';
+  group.add(posts);
+
   // Scenery props
   const step = quality === 'high' ? 8 : quality === 'medium' ? 13 : 22;
   const props: { x: number; z: number; rot: number; scale: number }[] = [];

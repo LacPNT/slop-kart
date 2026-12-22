@@ -14,11 +14,32 @@ export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOu
   const spacing = samples.spacing;
   const speed = Math.abs(kart.speed);
 
+  // Kart avoidance: nudge the target line and ease off when another kart is directly ahead.
+  let desiredLineOffset = kart.aiLineOffset;
+  let speedCap = kart.stats.maxSpeed;
+  const fwdX = Math.sin(kart.heading);
+  const fwdZ = Math.cos(kart.heading);
+  const rightX = -Math.cos(kart.heading);
+  const rightZ = Math.sin(kart.heading);
+  for (const other of race.karts) {
+    if (other.id === kart.id || other.finished) continue;
+    const dx = other.x - kart.x;
+    const dz = other.z - kart.z;
+    if (dx * dx + dz * dz > 100) continue;
+    const ahead = dx * fwdX + dz * fwdZ;
+    if (ahead < 1.0 || ahead > 9.5) continue;
+    const side = dx * rightX + dz * rightZ;
+    if (Math.abs(side) > 2.7) continue;
+    const passSign = Math.abs(side) > 0.3 ? -Math.sign(side) : kart.id % 2 === 0 ? -1 : 1;
+    desiredLineOffset = clamp(kart.aiLineOffset + passSign * 2.2, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
+    speedCap = Math.min(speedCap, Math.max(9, Math.abs(other.speed) + 2.0));
+  }
+
   const lookaheadDist = 11 + speed * 0.75;
   const lookIndex = (kart.nearestIndex + Math.round(lookaheadDist / spacing)) % count;
   const p = samples.points[lookIndex];
   const n = samples.normals[lookIndex];
-  const offset = clamp(kart.aiLineOffset, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
+  const offset = clamp(desiredLineOffset, -samples.halfWidth * 0.55, samples.halfWidth * 0.55);
   const tx = p.x + n.x * offset;
   const tz = p.z + n.z * offset;
   const desired = Math.atan2(tx - kart.x, tz - kart.z);
@@ -40,7 +61,7 @@ export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOu
   const lateralAccel = 20 * kart.stats.grip;
   const safeSpeed = maxCurvature > 0.001 ? Math.sqrt(lateralAccel / maxCurvature) : 999;
   const cornerFactor = clamp(1.02 - Math.abs(diff) * 0.18, 0.55, 1);
-  const targetSpeed = Math.max(8, Math.min(kart.stats.maxSpeed, safeSpeed * 0.92 * cornerFactor));
+  const targetSpeed = Math.max(8, Math.min(kart.stats.maxSpeed, speedCap, safeSpeed * 0.92 * cornerFactor));
 
   let accelerate = kart.speed < targetSpeed * 1.01;
   let brake = kart.speed > targetSpeed * 1.1 && kart.speed > 7;
@@ -53,10 +74,11 @@ export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOu
   let respawn = false;
   kart.aiStuckTimer += dt;
   if (kart.aiStuckTimer >= 2.5) {
-    const gain = kart.raceDistance - kart.aiStuckProgress;
-    if (gain < 2.0 && !kart.finished) respawn = true;
+    const moved = Math.hypot(kart.x - kart.aiStuckX, kart.z - kart.aiStuckZ);
+    if (moved < 3.0 && !kart.finished) respawn = true;
     kart.aiStuckTimer = 0;
-    kart.aiStuckProgress = kart.raceDistance;
+    kart.aiStuckX = kart.x;
+    kart.aiStuckZ = kart.z;
   }
 
   let useItem = false;

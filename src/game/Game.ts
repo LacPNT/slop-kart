@@ -12,6 +12,9 @@ import {
 import { clamp, normalizeAngle } from './math';
 import { clearEvents, createRace, getTrackSamples, respawnKart, updateRace } from './race';
 import type { RaceState } from './race';
+import { cameraDistance, cameraLookAhead, createSpeedFeelState, speedFov, updateSpeedFeel } from './speedFeel';
+import type { SpeedFeelState } from './speedFeel';
+import { SpeedStreaks } from '../rendering/speedStreaks';
 import { InputManager } from './input';
 import { AudioManager } from '../audio/audio';
 import { buildTrackVisuals } from '../rendering/trackBuilder';
@@ -41,6 +44,8 @@ export class Game {
   private kartModels = new Map<number, KartModel>();
   private prevHeadings = new Map<number, number>();
   private particles: ParticlePool | null = null;
+  private speedStreaks: SpeedStreaks | null = null;
+  private speedFeel: SpeedFeelState = createSpeedFeelState();
   private previewBounds = { cx: 0, cz: 0, radius: 160 };
   private accumulator = 0;
   private lastFrame = performance.now();
@@ -137,6 +142,8 @@ export class Game {
     this.paused = true;
     this.ui.setPaused(true);
     this.ui.setTouchVisible(false);
+    this.ui.setBoostVignette(false);
+    this.speedStreaks?.update(this.camera, false, 0, 0, 0);
     this.audio.updateEngine(0, false, false, false);
     this.input.clearPressed();
   }
@@ -153,6 +160,7 @@ export class Game {
     this.ui.hideHud();
     this.ui.hideCountdown();
     this.ui.setTouchVisible(false);
+    this.ui.setBoostVignette(false);
     this.ui.showMenu();
     this.audio.updateEngine(0, false, false, false);
     this.input.clearPressed();
@@ -222,6 +230,8 @@ export class Game {
     this.prevHeadings.clear();
     this.particles?.dispose();
     this.particles = null;
+    this.speedStreaks?.dispose();
+    this.speedStreaks = null;
 
     const scene = new THREE.Scene();
     const theme = track.theme;
@@ -255,6 +265,9 @@ export class Game {
     const particles = new ParticlePool(this.settings.reducedEffects ? 80 : this.settings.quality === 'low' ? 140 : 260);
     this.particles = particles;
     scene.add(particles.points);
+    const streaks = new SpeedStreaks(this.settings.quality === 'low' ? 16 : 30);
+    this.speedStreaks = streaks;
+    scene.add(streaks.object);
     this.scene = scene;
   }
 
@@ -288,6 +301,16 @@ export class Game {
       seed,
     });
     this.race = race;
+    this.speedFeel = createSpeedFeelState();
+    updateSpeedFeel(this.speedFeel, {
+      speed: 0,
+      maxSpeed: race.player.stats.maxSpeed,
+      maxAccel: race.player.stats.accel,
+      boosting: false,
+      surface: 'road',
+      dt: 1 / 60,
+      reducedEffects: this.settings.reducedEffects,
+    });
 
     for (const k of race.karts) {
       const model = buildKartModel(k.color);
@@ -325,6 +348,7 @@ export class Game {
     this.ui.setPaused(false);
     this.ui.showHud();
     this.ui.setTouchVisible(true);
+    this.ui.setBoostVignette(false);
     this.ui.showCountdown('3');
     this.audio.play('countdown');
 
@@ -421,6 +445,8 @@ export class Game {
         return;
       }
       this.animateTrackVisuals(dt, race);
+      this.speedStreaks?.update(this.camera, false, 0, 0, dt);
+      this.ui.setBoostVignette(false);
       this.renderer.render(this.scene, this.camera);
       return;
     }
@@ -467,8 +493,32 @@ export class Game {
       if (this.goTimer <= 0 && race.phase === 'racing') this.ui.hideCountdown();
     }
 
+    const playerKart = race.player;
+    const ignition = updateSpeedFeel(this.speedFeel, {
+      speed: playerKart.speed,
+      maxSpeed: playerKart.stats.maxSpeed,
+      maxAccel: playerKart.stats.accel,
+      boosting: playerKart.boostTimer > 0,
+      surface: playerKart.surface,
+      dt,
+      reducedEffects: this.settings.reducedEffects,
+    });
+    if (ignition && !this.settings.reducedEffects) {
+      this.shake = Math.max(this.shake, 0.07);
+    }
+
     this.syncKartModels(race, dt);
     this.updateCamera(race, dt, false);
+    const streaksActive = race.phase === 'racing' && !this.resultsShown && !this.settings.reducedEffects;
+    this.speedStreaks?.update(
+      this.camera,
+      streaksActive,
+      this.speedFeel.smoothSpeedRatio,
+      this.speedFeel.boostStrength,
+      dt,
+    );
+    const vignetteOn = streaksActive && (playerKart.boostTimer > 0 || this.speedFeel.boostStrength > 0.35);
+    this.ui.setBoostVignette(vignetteOn);
     this.animateTrackVisuals(dt, race);
     this.emitParticles(race, dt);
     this.particles?.update(dt);
@@ -497,6 +547,8 @@ export class Game {
     this.camera.lookAt(tb.cx, 2, tb.cz);
     this.animateTrackVisuals(dt, null);
     this.particles?.update(dt);
+    this.speedStreaks?.update(this.camera, false, 0, 0, dt);
+    this.ui.setBoostVignette(false);
   }
 
   // ---------- Per-frame systems ----------
@@ -561,6 +613,31 @@ export class Game {
         case 'finish':
           if (e.kartId === player.id) this.audio.play('finish');
           break;
+        case 'kartBump': {
+          const involvesPlayer = e.kartId === player.id || e.otherId === player.id;
+          if (involvesPlayer) {
+            const impact = e.impact ?? 0;
+            this.audio.playBump(impact);
+            if (!this.settings.reducedEffects) {
+              this.shake = Math.max(this.shake, impact * 0.18);
+              if (this.particles && e.x !== undefined && e.z !== undefined) {
+                for (let n = 0; n < 5; n++) {
+                  this.particles.spawn(
+                    e.x + (Math.random() - 0.5) * 0.8,
+                    0.45 + Math.random() * 0.5,
+                    e.z + (Math.random() - 0.5) * 0.8,
+                    (Math.random() - 0.5) * 3.2,
+                    0.5 + Math.random() * 1.4,
+                    (Math.random() - 0.5) * 3.2,
+                    new THREE.Color(0xffe08a),
+                    0.32,
+                  );
+                }
+              }
+            }
+          }
+          break;
+        }
         default:
           break;
       }
@@ -570,7 +647,7 @@ export class Game {
   private updateEngineAudio(race: RaceState, playerInput: { accelerate: boolean; brake: boolean; steer: number; drift: boolean }): void {
     const k = race.player;
     const ratio = Math.abs(k.speed) / k.stats.maxSpeed;
-    this.audio.updateEngine(ratio, playerInput.accelerate, true, k.boostTimer > 0);
+    this.audio.updateEngine(ratio, playerInput.accelerate, true, k.boostTimer > 0, k.surface);
     void race;
   }
 
@@ -615,8 +692,9 @@ export class Game {
       } else if (k.drifting) {
         yaw += (k.driftDir || 0) * 0.2;
       }
-      model.group.rotation.y = yaw;
-      model.body.rotation.z = -steerVisual * 0.1 * Math.min(1, Math.abs(k.speed) / 18);
+      const wobble = k.wobbleTimer > 0 ? Math.sin(this.elapsed * 46) * k.wobbleTimer * 0.9 : 0;
+      model.group.rotation.y = yaw + (k.wobbleTimer > 0 ? Math.sin(this.elapsed * 40) * k.wobbleTimer * 0.3 : 0);
+      model.body.rotation.z = -steerVisual * 0.1 * Math.min(1, Math.abs(k.speed) / 18) + wobble;
       model.body.rotation.x = k.boostTimer > 0 ? -0.035 : 0;
       model.frontLeft.rotation.y = steerVisual * 0.48;
       model.frontRight.rotation.y = steerVisual * 0.48;
@@ -642,22 +720,26 @@ export class Game {
     const k = race.player;
     const fx = Math.sin(k.heading);
     const fz = Math.cos(k.heading);
-    const speedRatio = Math.min(1, Math.abs(k.speed) / k.stats.maxSpeed);
-    const boosting = k.boostTimer > 0;
-    const dist = 8.6 + speedRatio * 1.3 + (boosting ? 0.9 : 0);
-    const height = 4.0 + speedRatio * 0.35 + (boosting ? 0.2 : 0);
+    const reduced = this.settings.reducedEffects;
+    const speedRatio = immediate
+      ? Math.min(1, Math.abs(k.speed) / k.stats.maxSpeed)
+      : this.speedFeel.smoothSpeedRatio;
+    const boostStrength = immediate ? (k.boostTimer > 0 ? 1 : 0) : this.speedFeel.boostStrength;
+    const dist = cameraDistance(speedRatio, boostStrength, reduced);
+    const height = 4.0 + (reduced ? 0.2 : 0.35) * speedRatio + (reduced ? 0.1 : 0.2) * boostStrength;
     let desiredX = k.x - fx * dist;
     let desiredY = height;
     let desiredZ = k.z - fz * dist;
-    if (!this.settings.reducedEffects && this.shake > 0) {
+    if (!reduced && this.shake > 0) {
       desiredX += (Math.random() - 0.5) * this.shake * 1.2;
       desiredY += (Math.random() - 0.5) * this.shake * 0.8;
       desiredZ += (Math.random() - 0.5) * this.shake * 1.2;
     }
-    const lookX = k.x + fx * 5.0;
+    const lookAhead = cameraLookAhead(k.speed, speedRatio, reduced);
+    const lookX = k.x + fx * lookAhead;
     const lookY = 1.15;
-    const lookZ = k.z + fz * 5.0;
-    const targetFov = 66 + speedRatio * 7 + (boosting ? 6 : 0);
+    const lookZ = k.z + fz * lookAhead;
+    const targetFov = speedFov(speedRatio, boostStrength, reduced) + (reduced ? 0 : this.speedFeel.boostIgnition * 1.5);
 
     if (immediate) {
       this.cameraPos.set(desiredX, desiredY, desiredZ);

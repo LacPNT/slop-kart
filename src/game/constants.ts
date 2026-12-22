@@ -99,3 +99,14 @@ export const QUALITY_PIXEL_RATIO: Record<QualityLevel, number> = {
   medium: 1.5,
   high: 2,
 };
+
+// Kart-to-kart collision tuning (SPEED_AND_COLLISION_RESEARCH.md §14)
+export const KART_COLLIDER_RADIUS = 1.15;
+export const BUMP_CONTACT_COOLDOWN = 0.14;
+export const BUMP_MIN_CLOSING = 2.0;
+export const BUMP_IMPACT_RANGE = 18.0;
+export const BUMP_GENTLE_LOSS = 0.02;
+export const BUMP_STRONG_LOSS = 0.18;
+export const BUMP_MAX_CORRECTION = 1.25;
+export const BUMP_WOBBLE_TIME = 0.2;
+export const BUMP_HEADING_DEFLECT = 0.12;
