@@ -23,7 +23,7 @@ export function chooseAIInput(kart: RaceKart, race: RaceState, dt: number): AIOu
   const tz = p.z + n.z * offset;
   const desired = Math.atan2(tx - kart.x, tz - kart.z);
   const diff = normalizeAngle(desired - kart.heading);
-  const steer = clamp(diff * 2.4, -1, 1);
+  const steer = clamp(-diff * 2.4, -1, 1);
 
   const baseHeading = Math.atan2(samples.tangents[kart.nearestIndex].x, samples.tangents[kart.nearestIndex].z);
   let maxCurvature = 0;

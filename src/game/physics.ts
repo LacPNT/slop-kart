@@ -117,7 +117,7 @@ export function stepKartPhysics(kart: PhysicsKart, input: KartInput, ctx: Physic
   }
   const reverseSign = s < -0.1 ? -1 : 1;
   if (!stunned) {
-    kart.heading += steerEff * turnRate * speedSteer * reverseSign * dt;
+    kart.heading -= steerEff * turnRate * speedSteer * reverseSign * dt;
   }
 
   const fx = Math.sin(kart.heading);

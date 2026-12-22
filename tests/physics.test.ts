@@ -43,8 +43,8 @@ describe('kart physics', () => {
       stepKartPhysics(left, { ...NO_INPUT, accelerate: true, steer: -1 }, { surface: 'road', stats: balanced, dt: 1 / 60 });
       stepKartPhysics(right, { ...NO_INPUT, accelerate: true, steer: 1 }, { surface: 'road', stats: balanced, dt: 1 / 60 });
     }
-    expect(left.heading).toBeLessThan(0);
-    expect(right.heading).toBeGreaterThan(0);
+    expect(left.heading).toBeGreaterThan(0);
+    expect(right.heading).toBeLessThan(0);
   });
 
   it('off-road limits speed', () => {
