@@ -12,6 +12,17 @@
 
 No characters, logos, track names, sounds, or UI from existing kart-racing games were copied. Track, kart, item, and character names are original to this project.
 
+## Technical graphics references
+
+These references informed the procedural graphics implementation; they are not bundled assets:
+
+- [Three.js Color Management](https://threejs.org/manual/pages/color-management.html) — explicit sRGB output and color-texture guidance.
+- [Three.js ShaderMaterial](https://threejs.org/docs/pages/ShaderMaterial.html) — the small GPU shader used for animated boost-pad stripes.
+- [Three.js InstancedMesh](https://threejs.org/docs/pages/InstancedMesh.html) — shared procedural scenery geometry and draw-call guidance.
+- [Three.js Shadows](https://threejs.org/manual/pages/shadows.html) — the cheap procedural contact shadow used when shadow maps are unavailable or disabled.
+
+No external image, model, font, music, or sound asset was downloaded or added as part of this graphics pass.
+
 ## Build and runtime dependencies
 
 | Package | Version | License | Use |

@@ -71,6 +71,7 @@ export class Game {
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x0d0f1e, 1);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.applyRendererQuality();
     this.camera = new THREE.PerspectiveCamera(65, window.innerWidth / Math.max(1, window.innerHeight), 0.5, 900);
 
@@ -248,7 +249,7 @@ export class Game {
     scene.add(dir);
     scene.add(dir.target);
     const samples = getTrackSamples(track);
-    const visuals = buildTrackVisuals(track, samples, this.settings.quality);
+    const visuals = buildTrackVisuals(track, samples, this.settings.quality, this.settings.reducedEffects);
     this.trackVisuals = visuals;
     scene.add(visuals.group);
     const particles = new ParticlePool(this.settings.reducedEffects ? 80 : this.settings.quality === 'low' ? 140 : 260);
@@ -296,6 +297,7 @@ export class Game {
       });
       model.shield.castShadow = false;
       model.flame.castShadow = false;
+      model.contactShadow.castShadow = false;
       model.group.position.set(k.x, 0, k.z);
       model.group.rotation.y = k.heading;
       this.scene.add(model.group);
@@ -681,6 +683,7 @@ export class Game {
   private animateTrackVisuals(dt: number, race: RaceState | null): void {
     const tv = this.trackVisuals;
     if (!tv) return;
+    if (tv.padShader) tv.padShader.uniforms.uTime.value = this.elapsed;
     for (let i = 0; i < tv.itemBoxes.length; i++) {
       const mesh = tv.itemBoxes[i];
       const active = race ? race.itemBoxes[i]?.active ?? true : true;

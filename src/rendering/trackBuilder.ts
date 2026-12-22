@@ -7,6 +7,7 @@ export interface TrackVisuals {
   group: THREE.Group;
   itemBoxes: THREE.Mesh[];
   padMeshes: THREE.Mesh[];
+  padShader: THREE.ShaderMaterial | null;
   dispose: () => void;
 }
 
@@ -203,6 +204,37 @@ function makePadTexture(accent: string): THREE.CanvasTexture {
   return tex;
 }
 
+function makeAnimatedPadMaterial(accent: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(accent) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+
+      void main() {
+        float stripe = step(0.5, fract((vUv.x + vUv.y * 0.5) * 7.0 - uTime * 1.8));
+        float edge = smoothstep(0.02, 0.12, vUv.x) * smoothstep(0.02, 0.12, 1.0 - vUv.x);
+        vec3 color = mix(uColor * 0.35, uColor * 1.65, stripe);
+        gl_FragColor = vec4(color, edge * 0.88);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+}
+
 function disposeGroup(group: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
@@ -226,6 +258,7 @@ export function buildTrackVisuals(
   track: TrackDefinition,
   samples: TrackSamples,
   quality: QualityLevel,
+  reducedEffects = false,
 ): TrackVisuals {
   const group = new THREE.Group();
   const theme = track.theme;
@@ -300,11 +333,11 @@ export function buildTrackVisuals(
   group.add(gate);
 
   // Boost pads
-  const padTex = makePadTexture(accentCss);
   const padGeo = new THREE.PlaneGeometry(3.4, 3.9);
   padGeo.rotateX(-Math.PI / 2);
-  const padMat = new THREE.MeshBasicMaterial({
-    map: padTex,
+  const padShader = quality === 'low' || reducedEffects ? null : makeAnimatedPadMaterial(theme.accent);
+  const padMat = padShader ?? new THREE.MeshBasicMaterial({
+    map: makePadTexture(accentCss),
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -460,6 +493,7 @@ export function buildTrackVisuals(
     group,
     itemBoxes,
     padMeshes,
+    padShader,
     dispose: () => disposeGroup(group),
   };
 }

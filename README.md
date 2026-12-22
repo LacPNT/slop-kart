@@ -2,6 +2,8 @@
 
 An original, low-poly arcade kart racer that runs in the browser. Built from [GAME_PLAN.md](GAME_PLAN.md) and the technical review in [RESEARCH.md](RESEARCH.md) with Vite, TypeScript, and Three.js.
 
+See [GRAPHICS_RESEARCH.md](GRAPHICS_RESEARCH.md) for the code-driven graphic design, rendering, shader, texture, and image-processing research.
+
 ![Slop Kart main menu](docs/screenshots/menu.png)
 
 ## What's in the game

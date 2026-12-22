@@ -8,6 +8,7 @@ export interface KartModel {
   wheels: THREE.Mesh[];
   shield: THREE.Mesh;
   flame: THREE.Mesh;
+  contactShadow: THREE.Mesh;
   dispose: () => void;
 }
 
@@ -126,6 +127,23 @@ export function buildKartModel(colorCss: string): KartModel {
   shield.visible = false;
   group.add(shield);
 
+  // A cheap, stylized contact shadow keeps the kart grounded when real shadow
+  // maps are disabled on low-quality devices.
+  const contactShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(1.45, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0x090914,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.set(0, 0.025, 0.05);
+  contactShadow.scale.set(1.12, 0.58, 1);
+  group.add(contactShadow);
+
   group.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh) {
@@ -134,6 +152,7 @@ export function buildKartModel(colorCss: string): KartModel {
   });
   shield.castShadow = false;
   flame.castShadow = false;
+  contactShadow.castShadow = false;
 
   const dispose = (): void => {
     const geometries = new Set<THREE.BufferGeometry>();
@@ -150,5 +169,5 @@ export function buildKartModel(colorCss: string): KartModel {
     for (const g of geometries) g.dispose();
   };
 
-  return { group, body, frontLeft, frontRight, wheels, shield, flame, dispose };
+  return { group, body, frontLeft, frontRight, wheels, shield, flame, contactShadow, dispose };
 }
