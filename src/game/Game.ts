@@ -26,6 +26,7 @@ import { SaveStore, createDefaultSave, recordKey } from '../persistence/storage'
 import type { SaveData, Settings } from '../persistence/storage';
 import type { TrackVisuals } from '../rendering/trackBuilder';
 import type { UI, UISelection } from '../ui/ui';
+import { getBranchSamples, nearestOnTrack } from '../track/centerline';
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
@@ -706,9 +707,31 @@ export class Game {
         yaw += (k.driftDir || 0) * 0.2;
       }
       const wobble = k.wobbleTimer > 0 ? Math.sin(this.elapsed * 46) * k.wobbleTimer * 0.9 : 0;
-      model.group.rotation.x = -k.pitch;
-      model.group.rotation.y = yaw + (k.wobbleTimer > 0 ? Math.sin(this.elapsed * 40) * k.wobbleTimer * 0.3 : 0);
-      model.group.rotation.z = k.roll;
+      const spaceOrientation = race.track.mode === 'space' && k.stunTimer <= 0;
+      if (spaceOrientation) {
+        const route = k.branchId ? (getBranchSamples(race.samples, k.branchId) ?? race.samples) : race.samples;
+        const near = nearestOnTrack(route, k.x, k.z, k.nearestIndex, 60, k.y, k.sectionId);
+        const roadUp = new THREE.Vector3(near.up.x, near.up.y, near.up.z).normalize();
+        const flightForward = new THREE.Vector3(
+          Math.sin(k.heading) * Math.cos(k.pitch),
+          Math.sin(k.pitch),
+          Math.cos(k.heading) * Math.cos(k.pitch),
+        ).normalize();
+        // Keep the current travel direction, but remove its component into
+        // the road so the kart's local -Y always faces the road surface.
+        const projectedForward = flightForward
+          .addScaledVector(roadUp, -flightForward.dot(roadUp));
+        if (projectedForward.lengthSq() < 1e-5) projectedForward.copy(near.tangent);
+        projectedForward.normalize();
+        const right = new THREE.Vector3().crossVectors(roadUp, projectedForward).normalize();
+        const forward = new THREE.Vector3().crossVectors(right, roadUp).normalize();
+        const frame = new THREE.Matrix4().makeBasis(right, roadUp, forward);
+        model.group.quaternion.setFromRotationMatrix(frame);
+      } else {
+        model.group.rotation.x = -k.pitch;
+        model.group.rotation.y = yaw + (k.wobbleTimer > 0 ? Math.sin(this.elapsed * 40) * k.wobbleTimer * 0.3 : 0);
+        model.group.rotation.z = k.roll;
+      }
       model.body.rotation.z = -steerVisual * 0.1 * Math.min(1, Math.abs(k.speed) / 18) + wobble;
       model.body.rotation.x = k.boostTimer > 0 ? -0.035 : 0;
       model.frontLeft.rotation.y = steerVisual * 0.48;
