@@ -811,6 +811,28 @@ export class Game {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
       this.cameraRoll += (desiredRoll - this.cameraRoll) * (1 - Math.exp(-7.4 * Math.max(0, dt)));
     }
+
+    // Camera collision detection: prevent clipping through track surface
+    // This fixes the bug where the camera phases through the road during banking,
+    // rotation, corkscrews, and inversions (especially on space tracks like Orbital Overlap)
+    if (race.samples && race.samples.count > 0) {
+      const cameraTrackInfo = nearestOnTrack(
+        race.samples,
+        this.cameraPos.x,
+        this.cameraPos.z,
+        k.nearestIndex,
+        60,
+        this.cameraPos.y,
+        k.sectionId
+      );
+      const MIN_CAMERA_CLEARANCE = 0.5;
+      const surfaceY = cameraTrackInfo.point.y + cameraTrackInfo.normal.y * cameraTrackInfo.lateral;
+      const clearance = this.cameraPos.y - surfaceY;
+      if (clearance < MIN_CAMERA_CLEARANCE) {
+        this.cameraPos.y = surfaceY + MIN_CAMERA_CLEARANCE;
+      }
+    }
+
     this.camera.updateProjectionMatrix();
     this.camera.position.copy(this.cameraPos);
     this.camera.up.copy(levelUp.applyAxisAngle(forward, this.cameraRoll));
