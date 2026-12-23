@@ -4,7 +4,7 @@ import type { SpaceKart } from '../src/game/physics';
 import { KART_ARCHETYPES } from '../src/game/constants';
 import { TRACKS } from '../src/track/tracks';
 import { clearEvents, createRace, respawnKart, updateRace } from '../src/game/race';
-import { pointAtProgress } from '../src/track/centerline';
+import { nearestOnTrack, pointAtProgress } from '../src/track/centerline';
 import type { KartInput } from '../src/game/physics';
 
 const NO_INPUT: KartInput = { accelerate: false, brake: false, steer: 0, drift: false };
@@ -174,6 +174,26 @@ describe('space race rules', () => {
     expect(Math.abs(k.y - expected.point.y)).toBeLessThan(0.01);
     expect(Math.abs(k.z - expected.point.z)).toBeLessThan(0.01);
     expect(Math.abs(k.pitch - Math.asin(expected.tangent.y))).toBeLessThan(0.01);
+  });
+
+  it('keeps a kart from tunneling below the space road surface', () => {
+    const race = racingState();
+    const k = race.player;
+    const tp = pointAtProgress(race.samples, 0.2, 0);
+    k.x = tp.point.x;
+    k.y = tp.point.y - 2;
+    k.z = tp.point.z;
+    k.vx = 0;
+    k.vy = -8;
+    k.vz = 0;
+    k.nearestIndex = tp.index;
+    k.offroadTime = 0;
+    k.respawnCooldown = 0;
+
+    updateRace(race, 1 / 60, NO_INPUT);
+
+    const near = nearestOnTrack(race.samples, k.x, k.z, k.nearestIndex, 20, k.y, k.sectionId);
+    expect(near.heightError).toBeGreaterThanOrEqual(k.radius * 0.35 - 0.01);
   });
 
   it('recovers a craft that drifts outside the recovery radius', () => {
